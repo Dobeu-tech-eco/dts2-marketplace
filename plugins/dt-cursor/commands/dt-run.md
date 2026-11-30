@@ -41,6 +41,8 @@ A companion skill is used by installing it if missing, with the `the publisher's
 
 ## Preflight
 
+Before starting or resuming a work run, run `python3 "$PLUGIN/scripts/dt_gate.py" bridge unattended.py ensure-run` from the run's repo. Stop if it fails and report the changed paths in the first run status. This step applies to work runs; review-only and action-item commands use their normal pre-check.
+
 ### Pre-check (every run command)
 Runs first, before anything else, on every entry: `run <task>`, `run resume`, `run review-pr`, `run add secret`, and the `ship`, `feature` and `autopilot` skills. Run `python3 "$PLUGIN/scripts/dt_gate.py" bridge skills-check.py <repo> --fix` and read its JSON. It changes no repo code and never pushes.
 
