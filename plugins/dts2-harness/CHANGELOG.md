@@ -19,6 +19,14 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.10.6]
+
+_Released 2026-11-30_
+
+### Fixed
+
+- Restore both unattended settings at work-run entry and pass unattended mode to sons.
+
 ## [5.10.5]
 
 _Released 2026-11-29_
