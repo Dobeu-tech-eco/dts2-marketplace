@@ -7,6 +7,16 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.10.5]
+
+_Released 2026-11-29_
+
+### Fixed
+
+- Son heartbeat and brief commands resolve the head run directory from linked worktrees, while son sandbox writes stay scoped to the lane.
+- Shutdown can recover a recorded son process when lane status is unreadable. Process records stay separate from lane status, exit and lease files.
+- Reconcile preserves available pull request metadata and reports partial failure while continuing to process healthy lanes.
+
 ## [5.10.4]
 
 _Released 2026-11-28_

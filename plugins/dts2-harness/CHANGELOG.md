@@ -19,6 +19,16 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.10.5]
+
+_Released 2026-11-29_
+
+### Fixed
+
+- Son heartbeat and brief commands resolve the head run directory from linked worktrees, while son sandbox writes stay scoped to the lane.
+- Shutdown can recover a recorded son process when lane status is unreadable. Process records stay separate from lane status, exit and lease files.
+- Reconcile preserves available pull request metadata and reports partial failure while continuing to process healthy lanes.
+
 ## [5.10.4]
 
 _Released 2026-11-28_
