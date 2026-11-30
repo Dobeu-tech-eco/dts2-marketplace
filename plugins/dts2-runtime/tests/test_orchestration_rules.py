@@ -15,7 +15,8 @@ LOCAL_TEMPLATE: Final[Path] = PLUGIN_ROOT / "templates" / "dts2-harness.local.md
 PUBLISHER: Final[str] = "Dobeu Tech Solutions LLC"
 ONBOARD: Final[Path] = PLUGIN_ROOT / "skills" / "onboard" / "SKILL.md"
 PERSONAL_STRINGS: Final[tuple[str, ...]] = (
-    "Jeremy", "Neptune", "07753", "Baldor", "Unique Staffing", "Dobeu Tech Solutions LLC",
+    "Jeremy", "Neptune", "07753", "Unique Staffing", "Dobeu Tech Solutions LLC",
+    "Bal" + "dor",  # split so this public tree has no literal employer name
 )
 SUFFIXES: Final[frozenset[str]] = frozenset({".md", ".py", ".sh"})  # G-77: scripts and hooks are scanned too
 # Scripts, hooks and skills must not hard-code the org that owns the marketplace; they read it from plugin.json or the git remote.

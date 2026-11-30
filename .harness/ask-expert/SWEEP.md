@@ -20,12 +20,12 @@ Sorted by score, highest first. Tick only KEEP, FOLD, TEMPLATE, or ARCHIVE. DELE
 | dts-contract-engine | 56 | KEEP | moderate | Quote and consulting-hour tool, phase 1 still open. | Pricing engine and PDF path. |
 | dobeutech-sales-funnel-itconsult | 55 | KEEP | moderate | Private prospect-to-invoice app, still in the working set. | Authenticated prospect API. |
 | super-rag-mcp | 53 | KEEP | moderate | Shipped local-file RAG MCP, MIT, tests. | src/ and config.example.yaml. |
-| baldor-safety-insights | 52 | KEEP | moderate | Private Baldor app, the later of the two trees. | Upload detectors and charts. |
+| regional-food-distributor-pilot-insights | 52 | KEEP | moderate | Private app for a regional food distributor pilot, the later of the two trees. | Upload detectors and charts. |
 | one-composio-mcp | 49 | ARCHIVE | moderate | Tested bridge, idle since June, Composio MCP is already connected. | src/ and tests/ if you self-host sessions. |
 | nailpro-inventory-purchase-platform | 48 | KEEP | low | Salon inventory app. Usage is unknown, so keep is the reversible call. | Multi-tenant inventory screens. |
 | dobeu-design-system | 45 | ARCHIVE | low | Design System v2. No app installs @dobeu/tokens, but new-dobeu-net copies its values. | @dobeu/tokens and the token contract. |
 | monty-ai-fullstackdev-coder | 44 | ARCHIVE | moderate | Earlier agent package. The marketplace is the harness you ship. | AUTONOMOUS_WORKFLOWS.md if a workflow is missing. |
-| baldor-safety-platform | 42 | FOLD | moderate | Same Baldor product as baldor-safety-insights, older and public. | Charts or migrations the November repo lacks. |
+| regional-food-distributor-pilot-platform | 42 | FOLD | moderate | Same regional food distributor pilot product as regional-food-distributor-pilot-insights, older and public. | Charts or migrations the November repo lacks. |
 | whatsapp-bot | 37 | ARCHIVE | moderate | Replit WhatsApp prototype, last push 2026-08-16, no README. | Webhook server if a client still wants WhatsApp. |
 | plugin-claudeharness | 37 | ARCHIVE | moderate | 8 KB sketch of the pipeline the marketplace already ships. | The pipeline diagram. |
 | vercel-ai-gateway-demo | 33 | ARCHIVE | moderate | Untouched Vercel AI Gateway demo. | None. |
@@ -60,9 +60,9 @@ A second reviewer checked the 20 memos against GitHub. No verdict or score chang
 - Counts: the rows labelled open issues are GitHub's combined count of open issues and open pull requests. The label now says so. In most of these repos the count is all pull requests.
 - Claims that nothing else in the org does the same job now say nothing else among the visible repos.
 - dobeu-design-system: the memo said v2 is no longer a source for any app. new-dobeu-net, the dobeu.net production site, names @dobeu/tokens as its source of truth and copies the values. The verdict stays ARCHIVE and confidence is now low.
-- baldor-safety-insights `.env`: opened read-only. It holds the Supabase project id, URL and publishable key, the values a browser build ships. No service-role key or database password, on any branch. `.gitignore` does not list `.env`.
+- regional-food-distributor-pilot-insights `.env`: opened read-only. It holds the Supabase project id, URL and publishable key, the values a browser build ships. No service-role key or database password, on any branch. `.gitignore` does not list `.env`.
 - bookmark-software-cat data files: opened read-only. The findings went to the owner and are not in this public file. Archiving does not change who can read a repository, so visibility is a separate decision from archive.
-- Since the review, baldor-safety-insights and ikram-meme-and-co received new branch pushes on 2026-11-12, and the three open pull requests on ai-tutor were closed. The memos are a 2026-11-12 snapshot and were not re-dated.
+- Since the review, regional-food-distributor-pilot-insights and ikram-meme-and-co received new branch pushes on 2026-11-12, and the three open pull requests on ai-tutor were closed. The memos are a 2026-11-12 snapshot and were not re-dated.
 
 ## Part 2, 2026-11-14: the 20 private repos part 1 could not see
 
