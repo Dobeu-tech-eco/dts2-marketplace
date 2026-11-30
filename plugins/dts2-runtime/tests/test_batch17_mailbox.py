@@ -19,11 +19,11 @@ if str(SCRIPTS) not in sys.path:
 
 from lanes import mailbox, policy  # noqa: E402
 from lanes.leases import write_lease  # noqa: E402
-from lanes.phases import transition  # noqa: E402
-from lanes.records import read_json_object  # noqa: E402
-from lanes.runstate import fold, read_status_files, sendback, stop_check  # noqa: E402
+from lanes.phases import SON_TRANSITIONS, transition  # noqa: E402
+from lanes.records import read_json_object, read_ledger_rows  # noqa: E402
+from lanes.runstate import fold, read_status_files, sendback, status, stop_check  # noqa: E402
 from lanes.supervisor import loop  # noqa: E402
-from son_launch import SON_MARKER  # noqa: E402
+from son_launch import SON_LEASE_EPOCH, SON_MARKER, SON_RUNS_DIR  # noqa: E402
 from state_io import RUNS_REL  # noqa: E402
 
 LANES: Final[Path] = SCRIPTS / "lanes.py"
@@ -37,7 +37,8 @@ FAKE_SON: Final[str] = '''#!/usr/bin/env python3
 import json, os, subprocess, sys
 e = os.environ
 def lanes(*a):
-    done = subprocess.run([sys.executable, "-I", e["FAKE_LANES"], "--cwd", e["FAKE_CWD"], *a], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-I", e["FAKE_LANES"], "--cwd", e["FAKE_CWD"],
+                           "--runs-dir", os.path.join(e["FAKE_CWD"], ".harness", "runs"), *a], capture_output=True, text=True)
     return json.loads(done.stdout)
 def git(*a):
     return subprocess.run(["git", *a], capture_output=True, text=True, check=True).stdout.strip()
@@ -132,6 +133,17 @@ class StatusSchemaTests(MailboxCase):
         self.assertEqual((rows["b"]["status"], rows["b"]["reason"]), ("incomplete", "user"))
         self.assertEqual((rows["c"]["status"], rows["c"]["reason"]), ("incomplete", "status-version"))
 
+    def test_poll_drains_supported_schema_even_when_reason_names_a_version(self) -> None:
+        self.write_status("a", status="starting")
+        transition(self.runs, STAMP, "a", "incomplete", actor="son", reason="status-version")
+        pending = read_json_object(self.lane_dir("a") / "status.json")[SON_TRANSITIONS]
+        newer = self.write_status("b", status="incomplete", v=9, **{SON_TRANSITIONS: pending})
+        original = newer.read_bytes()
+        result = status(self.runs, STAMP, self.repo)
+        self.assertEqual([row["lane"] for row in result["lanes"]], ["a", "b"])
+        self.assertEqual(newer.read_bytes(), original)
+        self.assertEqual([(row["lane"], row["reason"]) for row in read_ledger_rows(self.runs, STAMP)], [("a", "status-version")])
+
     def test_fold_reads_lease_files_and_rebuilds_checkpoints_from_git(self) -> None:
         git(self.repo, "init", "-q", "-b", "main")
         (self.repo / "f.txt").write_text("1", encoding="utf-8")
@@ -169,6 +181,31 @@ class MailboxMessageTests(MailboxCase):
         mailbox.answer(self.runs, STAMP, "a", "q1", "late")
         self.lease("a", epoch_bumps=1)  # the lane was re-leased: epoch 2 now
         self.assertEqual(mailbox.check(self.runs, STAMP, "a", "q1")["state"], "waiting")
+
+    def test_old_son_can_no_longer_write_or_reopen_mail_after_a_lease_bump(self) -> None:
+        self.lease("a")
+        mailbox.ask(self.runs, STAMP, "a", "old question", self.repo, epoch=1)
+        mailbox.request_out_of_lane(self.runs, STAMP, "a", ["shared/old.py"], "old request", epoch=1)
+        self.lease("a")
+        checkout = self.root / "son checkout"
+        checkout.mkdir()
+        env = {**os.environ, SON_MARKER: "1", SON_RUNS_DIR: self.runs.as_posix(), SON_LEASE_EPOCH: "1"}
+        for operation, extra in (("ask", []), ("need-human", []), ("request", ["--files", "shared/new.py"])):
+            with self.subTest(operation=operation):
+                attempt = subprocess.run([sys.executable, "-I", str(LANES), "mailbox", operation, STAMP, "--lane", "a",
+                                          "--text", "stale son", *extra], cwd=checkout, env=env, capture_output=True,
+                                         text=True, check=False)
+                self.assertEqual(attempt.returncode, 2, attempt.stderr)
+                self.assertTrue(json.loads(attempt.stdout)["stale"])
+        lane = self.lane_dir("a")
+        self.assertEqual([p.name for p in (lane / "questions").glob("*.json")], ["q1.json"])
+        self.assertEqual([p.name for p in (lane / "requests").glob("*.json")], ["r1.json"])
+        self.assertTrue(mailbox.answer(self.runs, STAMP, "a", "q1", "late")["stale"])
+        self.assertFalse((lane / "answers" / "q1.json").exists())
+        self.assertTrue(mailbox.advance_request(self.runs, STAMP, "a", "r1", "granted")["stale"])
+        self.assertIsNone(mailbox.read_message(lane / "requests" / "r1.json")["outcome"])
+        self.assertTrue(mailbox.ask(self.runs, STAMP, "a", "current question", self.repo, epoch=2)["ok"])
+        self.assertTrue(mailbox.answer(self.runs, STAMP, "a", "q2", "current answer")["ok"])
 
     def test_wait_expiry_parks_the_lane_incomplete(self) -> None:
         self.settings(mailbox_wait_min="2")

@@ -54,7 +54,7 @@ def settled(runs_dir: Path, stamp: str, lane_id: str) -> bool:
 def rewrite_brief(manifest: dict[str, Any], lane_id: str, epoch: int, runs_dir: Path, note: str) -> Path:
     import briefs  # lazy: briefs.py reads the same lane fields this module writes
     path: Path = runs_dir / str(manifest["stamp"]) / lane_id / BRIEF_NAME
-    atomic_write(path, briefs.son_brief(manifest, lane_id, epoch) + f"\n## Amended\n{note}\n")
+    atomic_write(path, briefs.son_brief(manifest, lane_id, epoch, runs_dir=runs_dir) + f"\n## Amended\n{note}\n")
     return path
 
 

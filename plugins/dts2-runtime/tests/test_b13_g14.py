@@ -136,6 +136,45 @@ class FailClosedTests(Base):
         self.assertIn("fails closed", result["detail"])
         self.assertEqual(path.read_text(encoding="utf-8"), before)
 
+    def test_a_corrupt_status_does_not_abort_reconciliation_of_other_lanes(self) -> None:
+        bad = self.seed("a", "starting")
+        bad.write_text("{", encoding="utf-8")
+        self.prs["a"] = [{"number": 7, "state": "OPEN", "url": "u7"}]
+        self.seed("b", "starting")
+        self.prs["b"] = [{"number": 9, "state": "OPEN", "url": "u9"}]
+
+        result = self.go()
+
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["actions"], {"a": "none", "b": "adopt-pr"})
+        self.assertIn("status_error", result["lanes"][0])
+        self.assertEqual(result["lanes"][0]["pr"]["number"], 7)
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+        self.assertEqual(self.saved("b")["pr"], 9)
+
+    def test_github_unavailability_still_fails_closed_on_a_corrupt_lane(self) -> None:
+        bad = self.seed("a", "starting")
+        bad.write_text("{", encoding="utf-8")
+        result = reconcile(self.runs, STAMP, self.repo, now=LATER, ask=lambda _c, _b: (None, "gh exited 1"))
+        self.assertFalse(result["ok"])
+        self.assertIn("fails closed", result["detail"])
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+
+    def test_reconcile_reports_the_pr_when_status_becomes_unreadable_after_query(self) -> None:
+        bad = self.seed("a", "starting")
+
+        def ask(_cwd: Path, _branch: str) -> tuple[list[dict[str, Any]], None]:
+            bad.write_text("{", encoding="utf-8")
+            return [{"number": 7, "state": "OPEN", "url": "u7"}], None
+
+        result = reconcile(self.runs, STAMP, self.repo, now=LATER, ask=ask)
+        self.assertFalse(result["ok"])
+        row = result["lanes"][0]
+        self.assertEqual(row["action"], "none")
+        self.assertIn("status_error", row)
+        self.assertEqual(row["pr"]["number"], 7)
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+
     def test_a_son_may_not_reconcile(self) -> None:
         os.environ["DTS2_SON_BRANCH_PREFIX"] = "p"
         self.addCleanup(os.environ.pop, "DTS2_SON_BRANCH_PREFIX", None)

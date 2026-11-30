@@ -103,7 +103,9 @@ def append_text(path: Path | str, text: str, *, header: str = "") -> Path:
             os.unlink(scratch)
     descriptor: int = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND, DEFAULT_MODE)
     try:
-        os.write(descriptor, text.encode(ENCODING))
+        payload: bytes = text.encode(ENCODING)
+        if os.write(descriptor, payload) != len(payload):
+            raise OSError(f"short append to {target}")
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
@@ -193,7 +195,7 @@ SEND_BACK_FILE: Final[str] = "send-back-{n}.md"
 class Store:
     """The port: text files addressed by a repo-relative path. `FileStore` is the disk adapter, `MemoryStore` the fake."""
 
-    def read_text(self, path: str) -> str | None:
+    def read_text(self, path: str, *, strict: bool = False) -> str | None:
         raise NotImplementedError
 
     def write_text(self, path: str, text: str) -> None:
@@ -284,10 +286,14 @@ class FileStore(Store):
             raise StateError(f"path escapes the repo: {path}")
         return target
 
-    def read_text(self, path: str) -> str | None:
+    def read_text(self, path: str, *, strict: bool = False) -> str | None:
         try:
             return self.resolve(path).read_text(encoding=ENCODING)
-        except (OSError, UnicodeDecodeError):
+        except FileNotFoundError:
+            return None
+        except (OSError, UnicodeDecodeError) as exc:
+            if strict:
+                raise StateError(f"cannot read {path}: {exc}") from exc
             return None
 
     def write_text(self, path: str, text: str) -> None:
@@ -443,7 +449,7 @@ class MemoryStore(Store):
         self.clock = clock  # type: ignore[assignment,method-assign]
         self.sleep = sleep  # type: ignore[assignment,method-assign]
 
-    def read_text(self, path: str) -> str | None:
+    def read_text(self, path: str, *, strict: bool = False) -> str | None:
         return self.files.get(path)
 
     def write_text(self, path: str, text: str) -> None:
@@ -678,9 +684,12 @@ class State:
     def __init__(self, store: Store) -> None:
         self.store: Store = store
 
-    def read_record(self, path: str) -> dict[str, Any] | None:
+    def read_record(self, path: str, *, strict: bool = False) -> dict[str, Any] | None:
         """The record as an object, upgraded in memory to the current version when its file name has a registered kind."""
-        record: dict[str, Any] | None = parse_object(self.store.read_text(path))
+        raw: str | None = self.store.read_text(path, strict=True) if strict else self.store.read_text(path)
+        record: dict[str, Any] | None = parse_object(raw)
+        if strict and raw is not None and record is None:
+            raise StateError(f"cannot read {path}: expected a JSON object")
         kind: str | None = kind_of(path)
         return migrate(kind, record) if record is not None and kind is not None else record
 
@@ -688,7 +697,7 @@ class State:
         self.store.write_text(path, json.dumps(stamped(record), indent=2, sort_keys=True) + "\n")
 
     def merge_record(self, path: str, changes: dict[str, Any]) -> dict[str, Any]:
-        merged: dict[str, Any] = {**(self.read_record(path) or {}), **changes}
+        merged: dict[str, Any] = {**(self.read_record(path, strict=kind_of(path) == "status") or {}), **changes}
         self.write_record(path, merged)
         return merged
 

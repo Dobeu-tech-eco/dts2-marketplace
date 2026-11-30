@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
+from pathlib import Path
 from typing import Any, Final
 
 IS_WINDOWS: bool = os.name == "nt"
@@ -38,6 +40,54 @@ def windows_pid_alive(pid: int) -> bool:
         return code.value == STILL_ACTIVE
     finally:
         kernel32.CloseHandle(handle)
+
+
+def windows_process_start_id(pid: int) -> str | None:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+    open_process = kernel32.OpenProcess
+    open_process.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    open_process.restype = wintypes.HANDLE
+    handle = open_process(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not handle:
+        return None
+    get_times = kernel32.GetProcessTimes
+    get_times.argtypes = (wintypes.HANDLE, *(ctypes.POINTER(wintypes.FILETIME),) * 4)
+    get_exit_code = kernel32.GetExitCodeProcess
+    get_exit_code.argtypes = (wintypes.HANDLE, ctypes.POINTER(wintypes.DWORD))
+    close_handle = kernel32.CloseHandle
+    close_handle.argtypes = (wintypes.HANDLE,)
+    try:
+        code = wintypes.DWORD()
+        if not get_exit_code(handle, ctypes.byref(code)) or code.value != STILL_ACTIVE:
+            return None
+        created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+        if get_times(handle, ctypes.byref(created), ctypes.byref(exited), ctypes.byref(kernel), ctypes.byref(user)):
+            return f"{created.dwHighDateTime}:{created.dwLowDateTime}"
+        return None
+    finally:
+        close_handle(handle)
+
+
+def process_start_id(pid: int) -> str | None:
+    """OS process creation identity, for distinguishing a recorded child from a recycled pid."""
+    if IS_WINDOWS:
+        return windows_process_start_id(pid)
+    if sys.platform == "linux":
+        try:
+            boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            stats = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            return f"{boot}:{stats[19]}"  # field 22, after removing the pid and process name
+        except (OSError, IndexError, UnicodeError):
+            return None
+    try:
+        result = subprocess.run(["/bin/ps", "-p", str(pid), "-o", "lstart="], capture_output=True, text=True, timeout=2,
+                                env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}, check=False)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+    return (result.stdout.strip() or None) if result.returncode == 0 else None
 
 
 def pid_alive(pid: int) -> bool:

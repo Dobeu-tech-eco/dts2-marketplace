@@ -19,6 +19,7 @@ from typing import Any, Final
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import briefs  # noqa: E402
 import state_io  # noqa: E402
+from lanes.leases import read_lease  # noqa: E402
 
 DRY_FLAG: Final[str] = "--dry-run"
 SPAWN_WORDS: Final[tuple[str, str]] = ("lanes.py", "spawn")
@@ -51,39 +52,41 @@ def first_positional(words: list[str]) -> list[str]:
     return kept
 
 
-def spawn_args(command: str) -> tuple[str, str, str] | None:
-    """(manifest, lane, worktree) when `command` is a `lanes.py spawn ... --dry-run`, else None."""
+def spawn_args(command: str) -> tuple[str, str, str, str, str] | None:
+    """Manifest, lane, worktree, cwd and run root for a lanes.py spawn dry run."""
     try:
         tokens: list[str] = shlex.split(command)
     except ValueError:
         return None
     if DRY_FLAG not in tokens:
         return None
-    for index, token in enumerate(tokens[:-1]):
-        if token.endswith(SPAWN_WORDS[0]) and tokens[index + 1] == SPAWN_WORDS[1]:
-            rest: list[str] = tokens[index + 2:]
-            positional: list[str] = first_positional(rest)
-            lane, worktree = flag_value(rest, "--lane"), flag_value(rest, "--worktree")
-            return (positional[0], lane, worktree) if positional and lane and worktree else None
-    return None
+    script = next((i for i, token in enumerate(tokens) if token.endswith(SPAWN_WORDS[0])), None)
+    if script is None or SPAWN_WORDS[1] not in tokens[script + 1:]:
+        return None
+    spawn = tokens.index(SPAWN_WORDS[1], script + 1)
+    options, rest = tokens[script + 1:spawn], tokens[spawn + 1:]
+    positional: list[str] = first_positional(rest)
+    lane, worktree = flag_value(rest, "--lane"), flag_value(rest, "--worktree")
+    cwd, runs_dir = flag_value(options, "--cwd") or ".", flag_value(options, "--runs-dir") or state_io.RUNS_REL
+    return (positional[0], lane, worktree, cwd, runs_dir) if positional and lane and worktree else None
 
 
-def lease_epoch(cwd: Path, manifest: dict[str, Any], lane: str) -> int:
-    try:
-        return max(FIRST_EPOCH, state_io.epoch_of(state_io.State(state_io.FileStore(cwd)).lease(manifest.get("stamp"), lane)))
-    except (state_io.StateError, ValueError):
-        return FIRST_EPOCH
+def lease_epoch(runs_dir: Path, manifest: dict[str, Any], lane: str) -> int:
+    lease = read_lease(runs_dir / str(manifest["stamp"]) / lane / state_io.LEASE_NAME)
+    return max(FIRST_EPOCH, state_io.epoch_of(lease))
 
 
 def bash_report(command: str, cwd: Path) -> str | None:
-    parsed: tuple[str, str, str] | None = spawn_args(command)
+    parsed = spawn_args(command)
     if parsed is None:
         return None
-    manifest_path, lane, worktree = parsed
+    manifest_path, lane, worktree, head, run_root = parsed
+    head_dir: Path = (cwd / head).resolve()
+    runs_dir: Path = head_dir / run_root
     try:
         manifest: dict[str, Any] = briefs.load_json(cwd / manifest_path)
-        plan: dict[str, Any] = briefs.dry_run(manifest, lane, cwd / worktree, cwd)
-        brief: str = briefs.son_brief(manifest, lane, lease_epoch(cwd, manifest, lane))
+        plan: dict[str, Any] = briefs.dry_run(manifest, lane, cwd / worktree, head_dir, runs_dir=runs_dir)
+        brief: str = briefs.son_brief(manifest, lane, lease_epoch(runs_dir, manifest, lane), runs_dir=runs_dir)
     except briefs.BriefError as exc:
         return f"{HEADER} It could not be composed: {exc}"
     summary: dict[str, Any] = {k: plan[k] for k in ("lane", "cwd", "command", "env_allowlist", "prompt", "prompt_bytes", "prefix_bytes", "prefix_sha256")}

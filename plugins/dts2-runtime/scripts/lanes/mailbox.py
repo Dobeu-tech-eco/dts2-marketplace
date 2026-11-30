@@ -19,7 +19,7 @@ from .common import (
 from .leases import lease_epoch, read_lease, stale_epoch
 from .phases import lane_path, transition
 from .planner import read_setting
-from .records import inside_son, son_refusal
+from .records import inside_son, lane_lock, son_refusal
 
 QUESTIONS_DIR: Final[str] = "questions"
 ANSWERS_DIR: Final[str] = "answers"
@@ -66,6 +66,12 @@ def lane_epoch(folder: Path) -> int:
     return lease_epoch(read_lease(folder / LEASE_NAME))
 
 
+def stale_message(lane_id: str, epoch: int | None, current: int) -> dict[str, Any] | None:
+    if stale_epoch(epoch, current):
+        return {"ok": False, "lane": lane_id, "stale": True, "detail": f"mailbox epoch {epoch} is older than lease epoch {current}"}
+    return None
+
+
 def wait_seconds(cwd: Path) -> int:
     """The deadline of every mailbox wait: `mailbox_wait_min` (default DEFAULT_WAIT_MIN) in minutes."""
     raw: str = read_setting(cwd, WAIT_FIELD, str(DEFAULT_WAIT_MIN))
@@ -85,11 +91,17 @@ def ask(runs_dir: Path, stamp: str, lane_id: str, text: str, cwd: Path, *, kind:
         raise LaneError(f"kind must be one of {', '.join(ID_PREFIX)}")
     folder: Path = lane_dir(runs_dir, stamp, lane_id)
     asked: int = int(time.time()) if now is None else now
-    qid: str = next_id(folder, kind)
-    message: dict[str, Any] = {"kind": kind, "id": qid, "lane": lane_id, "epoch": lane_epoch(folder) if epoch is None else epoch,
-                               "text": text, "asked": asked, "deadline": asked + wait_seconds(cwd)}
-    write_message(folder / QUESTIONS_DIR / f"{qid}.json", message)
-    atomic_write(folder / QUESTIONS_DIR / f"{qid}.md", f"# {kind} {qid} from lane {lane_id}\n\n{text}\n")
+    with lane_lock(folder / LEASE_NAME) as held:
+        if not held:
+            raise LaneError(f"lease lock busy for {lane_id}")
+        current = lane_epoch(folder)
+        if stale := stale_message(lane_id, epoch, current):
+            return stale
+        qid: str = next_id(folder, kind)
+        message: dict[str, Any] = {"kind": kind, "id": qid, "lane": lane_id, "epoch": current if epoch is None else epoch,
+                                   "text": text, "asked": asked, "deadline": asked + wait_seconds(cwd)}
+        write_message(folder / QUESTIONS_DIR / f"{qid}.json", message)
+        atomic_write(folder / QUESTIONS_DIR / f"{qid}.md", f"# {kind} {qid} from lane {lane_id}\n\n{text}\n")
     return {"ok": True, "id": qid, "kind": kind, "deadline": message["deadline"], "path": str(folder / QUESTIONS_DIR / f"{qid}.json")}
 
 
@@ -100,10 +112,17 @@ def answer(runs_dir: Path, stamp: str, lane_id: str, qid: str, text: str) -> dic
     if ID_PATTERN.fullmatch(qid) is None:
         raise LaneError(f"not a message id: {qid!r}")
     folder: Path = lane_dir(runs_dir, stamp, lane_id)
-    if not (folder / QUESTIONS_DIR / f"{qid}.json").is_file():
-        return {"ok": False, "lane": lane_id, "id": qid, "detail": f"no question {qid} in lane {lane_id}'s mailbox"}
-    write_message(folder / ANSWERS_DIR / f"{qid}.json", {"kind": "answer", "id": qid, "lane": lane_id, "epoch": lane_epoch(folder),
-                                                          "text": text, "answered": int(time.time())})
+    with lane_lock(folder / LEASE_NAME) as held:
+        if not held:
+            raise LaneError(f"lease lock busy for {lane_id}")
+        question = read_message(folder / QUESTIONS_DIR / f"{qid}.json")
+        if question is None:
+            return {"ok": False, "lane": lane_id, "id": qid, "detail": f"no question {qid} in lane {lane_id}'s mailbox"}
+        current = lane_epoch(folder)
+        if stale := stale_message(lane_id, lease_epoch(question), current):
+            return {**stale, "id": qid}
+        write_message(folder / ANSWERS_DIR / f"{qid}.json", {"kind": "answer", "id": qid, "lane": lane_id, "epoch": current,
+                                                              "text": text, "answered": int(time.time())})
     return {"ok": True, "lane": lane_id, "id": qid}
 
 
@@ -117,7 +136,8 @@ def check(runs_dir: Path, stamp: str, lane_id: str, qid: str, *, now: int | None
     if question is None:
         return {"ok": False, "lane": lane_id, "id": qid, "state": "unknown", "detail": f"no question {qid}"}
     reply: dict[str, Any] | None = read_message(folder / ANSWERS_DIR / f"{qid}.json")
-    if reply is not None and not stale_epoch(int(reply.get("epoch", 0)), lane_epoch(folder)):
+    current: int = lane_epoch(folder)
+    if reply is not None and not stale_epoch(min(lease_epoch(question), lease_epoch(reply)), current):
         return {"ok": True, "lane": lane_id, "id": qid, "state": STATE_ANSWERED, "text": reply.get("text", "")}
     clock: int = int(time.time()) if now is None else now
     if clock < int(question.get("deadline", 0)):
@@ -176,10 +196,16 @@ def request_out_of_lane(runs_dir: Path, stamp: str, lane_id: str, files: list[st
                         epoch: int | None = None) -> dict[str, Any]:
     """G-48: a son asks to change files outside its lane. It starts at the head and climbs head -> vote -> council -> user."""
     folder: Path = lane_dir(runs_dir, stamp, lane_id)
-    rid: str = f"r{len(list((folder / REQUESTS_DIR).glob('r*.json'))) + 1}"
-    write_message(folder / REQUESTS_DIR / f"{rid}.json", {"kind": "out-of-lane", "id": rid, "lane": lane_id, "files": files,
-                                                           "reason": reason, "epoch": lane_epoch(folder) if epoch is None else epoch,
-                                                           "stage": OUT_OF_LANE_ROUTE[0], "outcome": None})
+    with lane_lock(folder / LEASE_NAME) as held:
+        if not held:
+            raise LaneError(f"lease lock busy for {lane_id}")
+        current = lane_epoch(folder)
+        if stale := stale_message(lane_id, epoch, current):
+            return stale
+        rid: str = f"r{len(list((folder / REQUESTS_DIR).glob('r*.json'))) + 1}"
+        write_message(folder / REQUESTS_DIR / f"{rid}.json", {"kind": "out-of-lane", "id": rid, "lane": lane_id, "files": files,
+                                                               "reason": reason, "epoch": current if epoch is None else epoch,
+                                                               "stage": OUT_OF_LANE_ROUTE[0], "outcome": None})
     return {"ok": True, "lane": lane_id, "id": rid, "stage": OUT_OF_LANE_ROUTE[0]}
 
 
@@ -188,10 +214,20 @@ def advance_request(runs_dir: Path, stamp: str, lane_id: str, rid: str, outcome:
     user's rung is the last: it can be granted or denied there, not escalated further."""
     if inside_son():
         return {**son_refusal("deciding an out-of-lane request"), "lane": lane_id}
-    path: Path = lane_dir(runs_dir, stamp, lane_id) / REQUESTS_DIR / f"{rid}.json"
+    folder: Path = lane_dir(runs_dir, stamp, lane_id)
+    with lane_lock(folder / LEASE_NAME) as held:
+        if not held:
+            raise LaneError(f"lease lock busy for {lane_id}")
+        return transition_request(folder, lane_id, rid, outcome)
+
+
+def transition_request(folder: Path, lane_id: str, rid: str, outcome: str) -> dict[str, Any]:
+    path: Path = folder / REQUESTS_DIR / f"{rid}.json"
     request: dict[str, Any] | None = read_message(path) if ID_PATTERN.fullmatch(rid) else None
     if request is None or request.get("outcome"):
         return {"ok": False, "lane": lane_id, "id": rid, "detail": "no open request with that id"}
+    if stale := stale_message(lane_id, lease_epoch(request), lane_epoch(folder)):
+        return {**stale, "id": rid}
     stage: str = str(request["stage"])
     if outcome == "escalate":
         if stage == OUT_OF_LANE_ROUTE[-1]:

@@ -11,13 +11,14 @@ from model_call import (
     read_budget, read_supervisor,
 )
 from proc import fallback_flags, wrap_son
-from son_launch import launch_flags, son_env
+from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, launch_flags, son_env
+from state_io import RUNS_REL
 
 from .integration import shared_patterns
 from .common import DEFAULT_BURN, DEFAULT_PERMISSION_MODE, DEFAULT_TIER, FRONTMATTER_FENCE, KIND_MAX, LEASE_NAME, LaneError, NONE_FOUND, PERMISSION_FIELD, PLUGIN_ROOT, PROFILE_PATH, SETTINGS_FILE, SON_SKILL, SOURCE_DELEGATION, binary, find_lane, lease_live, norm, son_model
 from .conflicts import assess, external_sources
 from .gitrefs import gh_down
-from .leases import held_items
+from .leases import held_items, lease_epoch, read_lease
 
 
 def read_setting(cwd: Path, field: str, default: str) -> str:
@@ -52,20 +53,29 @@ def cap_flags(cwd: Path, remaining_usd: float | None, session: str | None) -> li
 
 
 def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Path,
-                remaining_usd: float | None = None, session: str | None = None, lane_dir: Path | None = None) -> dict[str, Any]:
+                remaining_usd: float | None = None, session: str | None = None, lane_dir: Path | None = None, *,
+                runs_dir: Path | None = None) -> dict[str, Any]:
     """The headless command for one son: claude -p inside the lane's worktree, with the budget caps and fallback chain, on the
     `son_model` setting. With `lane_dir` the argv is wrapped by proc.wrap_son (session id, stream-json, son.json)."""
     lane: dict[str, Any] = find_lane(manifest, lane_id)
+    run_root: Path = (runs_dir or cwd / RUNS_REL).resolve()
     mode: str = read_setting(cwd, PERMISSION_FIELD, DEFAULT_PERMISSION_MODE)
+    try:
+        flags = launch_flags(cwd, mode, manifest, str(lane["id"]), worktree, runs_dir=run_root)
+    except ValueError as exc:
+        raise LaneError(str(exc)) from exc
     argv: list[str] = binary("DTS2_CLAUDE_BIN", "claude") + [
         "-p", f"{SON_SKILL} {manifest['stamp']}/{lane['id']}",
-        *launch_flags(cwd, mode, manifest, str(lane["id"]), worktree), "--model", son_model(cwd), "--plugin-dir", str(PLUGIN_ROOT),
+        *flags,
+        "--model", son_model(cwd), "--plugin-dir", str(PLUGIN_ROOT),
         *cap_flags(cwd, remaining_usd, session),
     ]
     if lane_dir is not None:
         argv = wrap_son(argv, lane_dir)
+    lease = read_lease(run_root / str(manifest["stamp"]) / lane_id / LEASE_NAME)
     return {"ok": True, "lane": lane["id"], "cwd": str(worktree), "permission_mode": mode, "argv": argv,
-            "env": son_env(manifest, str(lane["id"]), cwd)}
+            "env": {**son_env(manifest, lane_id, cwd), SON_RUNS_DIR: run_root.as_posix(),
+                    SON_LEASE_EPOCH: str(lease_epoch(lease))}}
 
 
 def load_draft(path: Path) -> dict[str, Any]:

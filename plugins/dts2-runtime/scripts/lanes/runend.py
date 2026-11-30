@@ -2,7 +2,6 @@
 plan_warning), and one metrics row when a run ends (record), with the post-run token warning. Both only print to stderr."""
 from __future__ import annotations
 
-import json
 import sys
 import time
 from pathlib import Path
@@ -12,10 +11,10 @@ import run_metrics
 
 from state_io import harness_path
 
-from .common import BUDGET_NAME, MERGE_ORDER_NAME, MODEL_LEDGER_NAME, PHASE_INCOMPLETE, RUN_NAME, LaneError
+from .common import BUDGET_NAME, MERGE_ORDER_NAME, PHASE_INCOMPLETE, RUN_NAME, LaneError
 from .journal import KIND_GRANTED, KIND_MERGED, journal_events
 from .mailbox import REQUESTS_DIR
-from .records import read_json_object
+from .records import read_json_object, read_ledger_rows as read_ledger_rows
 from .runrecord import read_run
 from .runstate import read_status_files
 
@@ -65,23 +64,6 @@ def record_run_end(runs_dir: Path, stamp: str, cwd: Path, verdict: str = VERDICT
     if warning:
         print(warning, file=sys.stderr)
     return True
-
-
-def read_ledger_rows(runs_dir: Path, stamp: str) -> list[dict[str, Any]]:
-    path: Path = runs_dir / stamp / MODEL_LEDGER_NAME
-    rows: list[dict[str, Any]] = []
-    try:
-        lines: list[str] = path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return rows
-    for line in lines:
-        try:
-            row: Any = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
 
 
 def refusal_rows(runs_dir: Path, stamp: str) -> list[str]:
