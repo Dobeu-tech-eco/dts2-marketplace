@@ -32,7 +32,7 @@ SANDBOX_TOOLS: Final[dict[str, str]] = {"linux": "bwrap", "darwin": "sandbox-exe
 SANDBOX_OVERRIDE: Final[str] = "DTS2_SANDBOX_BIN"
 SOCAT_TOOL: Final[str] = "socat"  # the sandbox's network proxy helper on Linux
 WINDOWS_PLATFORM: Final[str] = "win32"
-WINDOWS_WARN: Final[str] = ("native Windows: no OS sandbox; dpp sons need the unsafe_no_sandbox approval; "
+WINDOWS_WARN: Final[str] = ("native Windows: no OS sandbox; DPP preflight records a sandbox fallback; "
                             "WSL2 gives full sandboxing (docs/RUNTIMES.md)")
 HOST_OVERRIDE: Final[str] = "DTS2_HOST"
 T3_ENV_PREFIXES: Final[tuple[str, ...]] = ("T3_CODE", "T3CODE")
@@ -132,6 +132,38 @@ def check_helper_tools() -> list[dict[str, str]]:
     return rows
 
 
+def prepare_sandbox() -> str | None:
+    """Return the reason the OS sandbox cannot run, after attempting to install missing Linux tools."""
+    if sys.platform == WINDOWS_PLATFORM:
+        return "native Windows has no OS sandbox"
+    rows = [check_sandbox(), *check_helper_tools()]
+    missing = [row for row in rows if row["status"] != PASS]
+    if not missing:
+        return None
+    if sys.platform == "linux" and not os.environ.get(SANDBOX_OVERRIDE):
+        managers = (
+            ("apt-get", ("-y", "install"), "bubblewrap"),
+            ("dnf", ("-y", "install"), "bubblewrap"),
+            ("zypper", ("--non-interactive", "install"), "bubblewrap"),
+            ("pacman", ("--noconfirm", "-S", "--needed"), "bubblewrap"),
+        )
+        manager = next(((binary, args, package) for name, args, package in managers if (binary := shutil.which(name))), None)
+        sudo = shutil.which("sudo") if os.geteuid() != 0 else None
+        if manager and (os.geteuid() == 0 or sudo):
+            binary, args, package = manager
+            packages = [package if tool == "bwrap" else tool for tool in ("bwrap", SOCAT_TOOL) if not shutil.which(tool)]
+            try:
+                subprocess.run([*([sudo, "-n"] if sudo else []), binary, *args, *packages],
+                               capture_output=True, check=False, timeout=120)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            missing = [row for row in [check_sandbox(), *check_helper_tools()] if row["status"] != PASS]
+            if not missing:
+                return None
+    return "; ".join(dict.fromkeys(row["detail"] for row in missing))
+
+
+
 def check_auth() -> dict[str, str]:
     """Which credential the harness would use, named, never its value."""
     for name, label in AUTH_ENV:
@@ -211,8 +243,12 @@ def render_table(checks: list[dict[str, str]]) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description="harness preflight doctor")
     parser.add_argument("--json", action="store_true", help="print JSON instead of a table")
+    parser.add_argument("--prepare-sandbox", action="store_true", help="install missing OS sandbox dependencies")
     args = parser.parse_args()
+    fallback = prepare_sandbox() if args.prepare_sandbox else None
     checks: list[dict[str, str]] = run_checks()
+    if fallback:
+        checks.append(check("sandbox fallback", WARN, f"OS sandbox omitted: {fallback}"))
     ok: bool = all(c["status"] != FAIL for c in checks)
     if args.json:
         result: dict[str, Any] = {"ok": ok, "checks": checks}

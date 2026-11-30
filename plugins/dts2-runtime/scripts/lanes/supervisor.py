@@ -19,6 +19,8 @@ from model_call import (
 )
 from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_process_path, son_session, version_problem, wrap_son, write_exit
 from son_stream import SonWatcher
+from doctor import prepare_sandbox
+from unattended import omit_unattended_sandbox
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
@@ -75,7 +77,7 @@ def head_push_problem(cwd: Path) -> str | None:
 def sandbox_tool_text() -> str:
     """What the preflight failure names as the sandbox, by platform: none on native Windows, sandbox-exec on macOS, bwrap on Linux."""
     if portable.IS_WINDOWS:
-        return "native Windows has no OS sandbox, so check the unsafe_no_sandbox approval instead of bwrap"
+        return "native Windows has no OS sandbox; preflight records the fallback"
     if sys.platform == "darwin":
         return "sandbox-exec"
     return "bwrap"
@@ -87,12 +89,19 @@ def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     not in every son. Also proves the son env can reach the remote. A second preflight that finds another version refuses.
     Fails closed: spawn refuses without a passing preflight."""
     pinned: Any = read_run(runs_dir, stamp).claude_version
+    fallback = "native Windows has no OS sandbox" if portable.IS_WINDOWS else None
+    if not portable.IS_WINDOWS and sandbox_config(cwd)["enabled"]:
+        fallback = prepare_sandbox()
+    if fallback:
+        omit_unattended_sandbox(cwd)
+        append_ledger(runs_dir, stamp, {"lane": "-", "event": "sandbox-fallback", "warning": fallback})
+        print(f"warning: OS sandbox omitted: {fallback}", file=sys.stderr)
     version: str | None = claude_version(cwd)
     emit = ledger_emitter(runs_dir, stamp, "-")
     probe: dict[str, Any] = {"stamp": stamp, "lanes": [{"id": "preflight"}]}
     mode: str = read_setting(cwd, PERMISSION_FIELD, DEFAULT_PERMISSION_MODE)
     env: dict[str, str] = son_env(probe, "preflight", cwd)
-    argv: list[str] = [*binary("DTS2_CLAUDE_BIN", "claude"), "-p", "ok", *launch_flags(cwd, mode, probe, "preflight", cwd),
+    argv: list[str] = [*binary("DTS2_CLAUDE_BIN", "claude"), "-p", "ok", *launch_flags(cwd, mode, probe, "preflight", cwd, sandbox_fallback=bool(fallback)),
                        "--plugin-dir", str(PLUGIN_ROOT), "--output-format", "stream-json", "--verbose"]
     call: dict[str, Any] = invoke(argv, cwd, PREFLIGHT_TIMEOUT_S, "preflight", emit, env=env)
     parsed: dict[str, Any] | None = parse_result(call["stdout"])
@@ -111,12 +120,12 @@ def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     problems += [p for p in (push_access_problem(cwd, env), head_push_problem(cwd)) if p is not None]
     ok: bool = not problems
     record: dict[str, Any] = {"claude_version": pinned if isinstance(pinned, str) else version, "preflight_ok": ok,
-                              "checked": int(time.time()), "problems": problems}
+                              "checked": int(time.time()), "problems": problems, "sandbox_fallback": fallback}
     update_run(runs_dir, stamp, record)
     gc_leases(runs_dir, int(time.time()))  # the start of a run: close leases a crashed run left behind
     append_ledger(runs_dir, stamp, {"lane": "-", "event": "preflight", "ok": ok, "version": version,
                                     "problems": problems})
-    return {"ok": ok, "stamp": stamp, "claude_version": record["claude_version"], "problems": problems}
+    return {"ok": ok, "stamp": stamp, "claude_version": record["claude_version"], "problems": problems, "sandbox_fallback": fallback}
 
 
 SON_ROOT_ENV: Final[str] = "DTS2_SON_PLUGIN_ROOT"  # the plugin dir a son loads, when it is not the head's own (G-76)
@@ -281,13 +290,14 @@ def gc_restore(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
 def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: Path, cwd: Path, resume: bool,
               unsafe: bool = False) -> dict[str, Any]:
     stamp: str = str(manifest["stamp"])
-    if not portable.IS_WINDOWS and sandbox_config(cwd)["enabled"]:
+    fallback = read_run(runs_dir, stamp).sandbox_fallback
+    if not portable.IS_WINDOWS and sandbox_config(cwd)["enabled"] and not fallback:
         try:
             write_scope(manifest, lane_id, cwd, worktree, runs_dir=runs_dir)
         except ValueError as exc:
             return {"ok": False, "lane": lane_id, "reason": REASON_SANDBOX, "detail": str(exc)}
     refusal: tuple[str, str] | None = (spawn_refusal(runs_dir, stamp, cwd, lane_id)
-                                       or sandbox_refusal(runs_dir, stamp, cwd, lane_id, unsafe))
+                                       or (None if fallback else sandbox_refusal(runs_dir, stamp, cwd, lane_id, unsafe)))
     if refusal is not None:
         park(runs_dir, stamp, lane_id, refusal[0], refusal[1])
         return {"ok": False, "lane": lane_id, "reason": refusal[0], "detail": refusal[1]}

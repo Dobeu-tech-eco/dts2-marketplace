@@ -19,6 +19,7 @@ from .common import DEFAULT_BURN, DEFAULT_PERMISSION_MODE, DEFAULT_TIER, FRONTMA
 from .conflicts import assess, external_sources
 from .gitrefs import gh_down
 from .leases import held_items, lease_epoch, read_lease
+from .runrecord import read_run
 
 
 def read_setting(cwd: Path, field: str, default: str) -> str:
@@ -61,7 +62,8 @@ def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Pat
     run_root: Path = (runs_dir or cwd / RUNS_REL).resolve()
     mode: str = read_setting(cwd, PERMISSION_FIELD, DEFAULT_PERMISSION_MODE)
     try:
-        flags = launch_flags(cwd, mode, manifest, str(lane["id"]), worktree, runs_dir=run_root)
+        flags = launch_flags(cwd, mode, manifest, str(lane["id"]), worktree, runs_dir=run_root,
+                             sandbox_fallback=bool(read_run(run_root, str(manifest["stamp"])).sandbox_fallback))
     except ValueError as exc:
         raise LaneError(str(exc)) from exc
     argv: list[str] = binary("DTS2_CLAUDE_BIN", "claude") + [
