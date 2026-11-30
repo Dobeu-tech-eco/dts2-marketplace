@@ -326,14 +326,14 @@ def write_scope(manifest: dict[str, Any], lane_id: str, cwd: Path, worktree: Pat
 
 
 def son_settings(cwd: Path, manifest: dict[str, Any], lane_id: str, worktree: Path, *,
-                 runs_dir: Path | None = None) -> dict[str, Any]:
+                 runs_dir: Path | None = None, sandbox_fallback: bool = False) -> dict[str, Any]:
     """The settings a son runs with: the deny hook, and the sandbox with default-deny egress when it is on."""
     hook: dict[str, Any] = {"type": "command", "timeout": 10,
                             "command": f'python3 -I "{GUARD}" --mode son'}
     settings: dict[str, Any] = {"hooks": {"PreToolUse": [{"matcher": GUARDED_TOOLS, "hooks": [hook]}]},
                                 "permissions": {"deny": deny_list()}}
     box: dict[str, Any] = sandbox_config(cwd)
-    if box["enabled"] and not portable.IS_WINDOWS:  # native Windows has no OS sandbox; failIfUnavailable would fail every son
+    if box["enabled"] and not portable.IS_WINDOWS and not sandbox_fallback:  # native Windows has no OS sandbox; failIfUnavailable would fail every son
         allow, deny = write_scope(manifest, lane_id, cwd, worktree, runs_dir=runs_dir)
         settings["sandbox"] = {
             "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
@@ -349,7 +349,7 @@ def deny_list() -> list[str]:
 
 
 def launch_flags(cwd: Path, mode: str, manifest: dict[str, Any], lane_id: str, worktree: Path, *,
-                 runs_dir: Path | None = None) -> list[str]:
+                 runs_dir: Path | None = None, sandbox_fallback: bool = False) -> list[str]:
     """Permission mode, tool allowlist, deny list and explicit settings for one son. No `--bare`: bare mode ignores hooks
     passed with `--settings` and in a loaded plugin, and drops OAuth and keychain auth. `--setting-sources local` isolates
     the son from user and project settings instead. `--append-system-prompt` carries the shared prefix (discipline, roster,
@@ -357,7 +357,8 @@ def launch_flags(cwd: Path, mode: str, manifest: dict[str, Any], lane_id: str, w
     return [PREFIX_FLAG, cached_prefix(cwd, str(manifest["stamp"])), "--setting-sources", SETTING_SOURCES,
             "--permission-mode", safe_permission_mode(mode), "--tools", TOOLS, "--allowedTools", ",".join(allowed_tools(cwd)),
             "--disallowedTools", ",".join(deny_list()),
-            "--settings", json.dumps(son_settings(cwd, manifest, lane_id, worktree, runs_dir=runs_dir), separators=(",", ":")),
+            "--settings", json.dumps(son_settings(cwd, manifest, lane_id, worktree, runs_dir=runs_dir,
+                                                  sandbox_fallback=sandbox_fallback), separators=(",", ":")),
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
 
 

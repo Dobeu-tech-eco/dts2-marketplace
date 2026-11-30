@@ -104,6 +104,17 @@ class ApplyTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-I", str(SCRIPTS / "unattended.py"), *args, "--cwd", str(self.cwd), "--home", str(self.home)],
                               capture_output=True, text=True, check=False)
 
+    def test_sandbox_fallback_removes_only_the_os_layer(self) -> None:
+        initial = {"sandbox": template()["sandbox"], "model": "opus", "hooks": {"Stop": []}}
+        self.settings.write_text(json.dumps(initial), encoding="utf-8")
+        result = unattended.apply("project", self.cwd, self.home, False, sandbox_fallback="tools unavailable")
+        saved = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertNotIn("sandbox", saved)
+        self.assertEqual(saved["model"], "opus")
+        self.assertEqual(saved["hooks"], initial["hooks"])
+        self.assertEqual(saved["permissions"], template()["permissions"])
+        self.assertEqual(json.loads(Path(result["backup"]).read_text(encoding="utf-8")), initial)
+
     def test_diff_writes_nothing(self) -> None:
         done = self.run_cli("diff")
         self.assertEqual(done.returncode, 0, done.stderr)

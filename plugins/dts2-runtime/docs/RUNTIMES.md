@@ -2,7 +2,7 @@
 
 Which runtimes the harness supports and the exit codes each one reports. It is for anyone running `dpp` or the headless runner outside plain Linux or macOS.
 
-`scripts/doctor.py` reports the platform, the sandbox tools (`bwrap`, `socat` on Linux) and the auth method (named, never the value). It also reports the host (`claude-code` or `t3code`). `dpp` runs on every platform below; native Windows needs one extra approval.
+`scripts/doctor.py` reports the platform, the sandbox tools (`bwrap`, `socat` on Linux), the auth method and the host. Use `doctor.py --prepare-sandbox` to prepare the tools and report any fallback. DPP preflight attempts preparation automatically and reports any fallback in the ledger and run status.
 
 ## For people
 
@@ -12,7 +12,7 @@ Which runtimes the harness supports and the exit codes each one reports. It is f
 |---|---|---|
 | Linux | `bwrap` + `socat` | nothing extra |
 | macOS | `sandbox-exec` | nothing extra |
-| Native Windows | none (Claude Code has no OS sandbox there) | the `unsafe_no_sandbox` approval, or `--unsafe-no-sandbox` on `lanes.py spawn`. The deny hook, tool allowlist, minimal env, `--setting-sources local` and the `settings.local.json` deny rules all stay |
+| Native Windows | none (Claude Code has no OS sandbox there) | Preflight records a sandbox fallback. The deny hook, tool allowlist, minimal env, `--setting-sources local` and the `settings.local.json` deny rules still apply |
 | WSL2 | `bwrap` + `socat` | nothing extra; recommended on Windows for full sandboxing |
 | T3 Code | that of the machine the session runs on | see below |
 
@@ -23,7 +23,7 @@ T3 Code (app.t3.codes) is detected best-effort: set `DTS2_HOST=t3code`, or any v
 ## For agents
 
 - The exit-code table below must match `TIMEOUT_MAPPING` in `scripts/doctor.py`. `tests/test_batch11_report.py` fails when they differ, so change both together.
-- On native Windows `dpp` spawn needs the `unsafe_no_sandbox` approval or `--unsafe-no-sandbox`. Ask for it; never skip it, and never start a son any way but `lanes.py spawn`.
+- Run `lanes.py preflight` before spawning. It records the OS sandbox fallback on native Windows. Start sons through `lanes.py spawn`.
 - In T3 Code, do not use T3's thread launch for sons. Use `lanes.py spawn`.
 - `doctor.py` names the auth method and never prints its value. Keep it that way in anything you write.
 - `TEAM.md` is optional. When it is absent, do not invent seats and do not call `team_charter.py` for a decision: `/dt:model`, lanes and the autopilot vote already assign them. When it is present, `scripts/team_charter.py` is the only reader. If it warns that a seat is unreachable, show that one line and use the agent it names, or the harness roster when the agent is null. Do not stop the run, and do not retry a connector that did not answer.
@@ -36,7 +36,7 @@ The constants live in `scripts/doctor.py` (`TIMEOUT_MAPPING`); `tests/test_batch
 |---|---|---|---|---|
 | WSL | 124 | 137 | 143 | GNU `timeout`; same as Linux |
 | Docker | 124 | 137 | 143 | 137 is also the OOM kill; `docker stop` sends SIGTERM, then SIGKILL after its grace period |
-| Native Windows | none | none | none | no POSIX signals; no `timeout`; dpp needs the `unsafe_no_sandbox` approval |
+| Native Windows | none | none | none | no POSIX signals or `timeout`. DPP records the OS sandbox fallback |
 
 ## Team charter
 

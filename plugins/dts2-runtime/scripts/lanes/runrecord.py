@@ -23,11 +23,12 @@ BUILDER_KIND: Final[str] = "builder"
 # field -> (allowed types, nullable). A field not listed is kept as it is and returned under `extra`.
 FIELDS: Final[dict[str, tuple[tuple[type, ...], bool]]] = {
     "kind": ((str,), False), "started": ((int,), True), "claude_version": ((str,), True), "preflight_ok": ((bool,), False),
+    "sandbox_fallback": ((str,), True),
     "checked": ((int,), True), "problems": ((list,), False), "merge_target": ((str,), True),
     "default_branch_yes": ((bool,), False), "gc_auto_paused": ((bool,), False), "gc_auto_prior": ((str,), True),
 }
 DEFAULTS: Final[dict[str, Any]] = {"kind": KIND_RUN, "started": None, "claude_version": None, "preflight_ok": False,
-                                   "checked": None, "problems": [], "merge_target": None, "default_branch_yes": False,
+                                   "sandbox_fallback": None, "checked": None, "problems": [], "merge_target": None, "default_branch_yes": False,
                                    "gc_auto_paused": False, "gc_auto_prior": None}
 
 
@@ -38,6 +39,7 @@ class RunRecord:
     started: int | None = None
     claude_version: str | None = None
     preflight_ok: bool = False
+    sandbox_fallback: str | None = None
     checked: int | None = None
     problems: tuple[str, ...] = ()
     merge_target: str | None = None

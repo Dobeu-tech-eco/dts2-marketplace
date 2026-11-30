@@ -21,7 +21,7 @@ class PlatformChecks(unittest.TestCase):
         with mock.patch.object(sys, "platform", "win32"):
             row = doctor.check_platform()
         self.assertEqual(row["status"], doctor.WARN)
-        self.assertIn("unsafe_no_sandbox", row["detail"])
+        self.assertIn("sandbox fallback", row["detail"])
         self.assertIn("WSL2", row["detail"])
         self.assertNotIn("park", row["detail"].lower())
 
@@ -48,6 +48,21 @@ class PlatformChecks(unittest.TestCase):
         self.assertEqual(rows["socat"]["status"], doctor.WARN)
         with mock.patch.object(sys, "platform", "darwin"):
             self.assertEqual({r["status"] for r in doctor.check_helper_tools()}, {doctor.PASS})
+
+    def test_linux_installs_missing_tools_and_rechecks(self) -> None:
+        tools = {"apt-get": "/usr/bin/apt-get"}
+
+        def install(*args, **kwargs) -> None:
+            tools.update(bwrap="/usr/bin/bwrap", socat="/usr/bin/socat")
+
+        with mock.patch.object(sys, "platform", "linux"), mock.patch.dict(os.environ, _env_without_override(), clear=True):
+            with mock.patch.object(doctor.os, "geteuid", return_value=0, create=True):
+                with mock.patch.object(doctor.shutil, "which", side_effect=tools.get):
+                    with mock.patch.object(doctor.subprocess, "run", side_effect=install) as run:
+                        self.assertIsNone(doctor.prepare_sandbox())
+                        self.assertIsNone(doctor.prepare_sandbox())
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/apt-get", "-y", "install", "bubblewrap", "socat"])
 
 
 class HostDetection(unittest.TestCase):
