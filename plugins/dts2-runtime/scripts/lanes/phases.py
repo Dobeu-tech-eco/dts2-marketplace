@@ -1,15 +1,18 @@
 """G-13: the one writer of a lane's phase. `transition` is the only code that changes `status` in status.json; it checks the
-move against the LEGAL table, stamps the heartbeat, renews the lane's lease and writes a ledger line. The head's own
+move against the LEGAL table, stamps the heartbeat, renews the lane's lease and records a ledger event. The head's own
 changes (starting a son, parking one, marking one stalled or orphaned) and a son's report (pr-open, done, blocked,
 incomplete) all go through it; a son may only use the phases it reports, never the head's."""
 from __future__ import annotations
 
 import re
+import sys
 import time
+from uuid import uuid4
 from pathlib import Path
 from typing import Any, Final
 
 from state_ids import REJECTED_WORDS
+from state_io import StateError
 
 from .common import (
     HEARTBEAT_PHASES, LEASE_NAME, LaneError, PHASE_ALIASES, PHASE_BLOCKED, PHASE_DONE, PHASE_INCOMPLETE, PHASE_ORPHANED,
@@ -17,7 +20,11 @@ from .common import (
 )
 from .leases import lease_epoch, read_lease, renew_lease, stale_epoch
 from .merge import inside_son
-from .records import append_ledger, lane_lock, read_json_object, state_for
+from .records import (
+    HEAD_TRANSITIONS, SON_TRANSITIONS as SON_TRANSITIONS, append_ledger, flush_head_events, lane_lock, non_head_role,
+    pending_transitions, read_json_object, read_ledger_rows, son_transition_ids, stage_head_event, state_for,
+    transition_ids, valid_son_transition,
+)
 
 ACTOR_HEAD: Final[str] = "head"
 ACTOR_SON: Final[str] = "son"
@@ -80,6 +87,48 @@ def blocked_move(lane_id: str, current: str | None, to: str, actor: str) -> dict
     return refusal(lane_id, current, to, f"illegal move {current} -> {to}; from {current} a lane may go to {legal}")
 
 
+def status_for_write(path: Path) -> dict[str, Any]:
+    """An unreadable status cannot be treated as a new lane during a write."""
+    try:
+        return state_for(path).read_record(path.name, strict=True) or {}
+    except StateError as exc:
+        raise LaneError(f"cannot read status for {path.parent.name}: {exc}") from exc
+
+
+def flush_transitions_locked(runs_dir: Path, stamp: str, path: Path, data: dict[str, Any]) -> None:
+    """Copy lane-scoped son reports into the head ledger under the lane status lock."""
+    moves = pending_transitions(data)
+    if not moves:
+        return
+    lane_id: str = path.parent.name
+    seen: set[str] = {row["transition_id"] for row in read_ledger_rows(runs_dir, stamp, strict=True)
+                      if row.get("lane") == lane_id and row.get("event") == "transition"
+                      and row.get("actor") == ACTOR_SON and isinstance(row.get("transition_id"), str)}
+    for move in moves:
+        if not valid_son_transition(move) or move["transition_id"] in seen:
+            continue
+        fields = {key: move.get(key) for key in ("transition_id", "from", "to", "t", "reason")}
+        append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "transition", "actor": ACTOR_SON, **fields})
+        seen.add(move["transition_id"])
+    # Leave status.json untouched. The supervisor uses its mtime to detect stalled sons.
+
+
+def flush_son_transitions(runs_dir: Path, stamp: str, lane_id: str) -> None:
+    """The head drains committed reports without granting sons access to the shared ledger."""
+    if non_head_role():
+        return
+    path: Path = lane_path(runs_dir, stamp, lane_id)
+    try:
+        if not pending_transitions(read_json_object(path)):
+            return
+        with lane_lock(path) as held:
+            if not held:
+                raise LaneError(f"lock busy for {path}")
+            flush_transitions_locked(runs_dir, stamp, path, read_json_object(path))
+    except (OSError, LaneError, StateError) as exc:
+        print(f"warning: lane {lane_id} still has unrecorded transitions: {exc}", file=sys.stderr)
+
+
 def transition(runs_dir: Path, stamp: str, lane_id: str, to: str, *, reason: str | None = None,
                blocked_by: list[str] | None = None, turn: int | None = None, extra: dict[str, Any] | None = None,
                actor: str | None = None, now: int | None = None, epoch: int | None = None) -> dict[str, Any]:
@@ -96,7 +145,8 @@ def transition(runs_dir: Path, stamp: str, lane_id: str, to: str, *, reason: str
         stale: dict[str, Any] | None = fenced(path, lane_id, epoch)
         if stale is not None:
             return stale
-        current: Any = read_json_object(path).get("status") or None
+        data: dict[str, Any] = status_for_write(path)
+        current: Any = data.get("status") or None
         current = PHASE_ALIASES.get(current, current)  # a lane left `parked` or `stopped` by an older version is `incomplete`
         no: dict[str, Any] | None = blocked_move(lane_id, current, to, who)
         if no is not None:
@@ -107,11 +157,25 @@ def transition(runs_dir: Path, stamp: str, lane_id: str, to: str, *, reason: str
         changes.update({k: v for k, v in (("turn", turn), ("reason", reason)) if v is not None})
         if blocked_by:
             changes["blocked_by"] = blocked_by
-        state_for(path).merge_record(path.name, {**changes, **(extra or {})})
-    renew_lease(path.parent / LEASE_NAME, stamped_at)
-    if current != to:
-        append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "transition", "from": current, "to": to, "actor": who,
-                                        "reason": reason})
+        changes.update(extra or {})
+        event: dict[str, Any] = {"from": current, "to": to, "reason": reason, "t": stamped_at}
+        if who == ACTOR_SON and current != to:
+            changes[SON_TRANSITIONS] = [*pending_transitions(data), {**event, "transition_id": uuid4().hex}]
+        elif current != to:
+            identifier = stage_head_event(runs_dir, stamp, lane_id, {"event": "transition", "actor": who, **event},
+                                          after_son_events=son_transition_ids(data), needs_phase=True)
+            changes[HEAD_TRANSITIONS] = [*transition_ids(data), identifier]
+        updated = {**data, **changes}
+        state_for(path).write_record(path.name, updated)
+        renew_lease(path.parent / LEASE_NAME, stamped_at)
+        if who == ACTOR_HEAD and not non_head_role() and pending_transitions(data):
+            try:
+                flush_transitions_locked(runs_dir, stamp, path, data)
+                state_for(path).write_record(path.name, {**updated, SON_TRANSITIONS: []})
+            except (OSError, LaneError, StateError) as exc:
+                print(f"warning: lane {lane_id} still has unrecorded transitions: {exc}", file=sys.stderr)
+    if who != ACTOR_SON:
+        flush_head_events(runs_dir, stamp)
     return {"ok": True, "lane": lane_id, "from": current, "to": to, "status": to, "heartbeat": stamped_at}
 
 
@@ -143,6 +207,7 @@ def beat(runs_dir: Path, stamp: str, lane_id: str, turn: int | None, reason: str
         changes.update({k: v for k, v in (("turn", turn), ("reason", reason)) if v is not None})
         if blocked_by:
             changes["blocked_by"] = blocked_by
-        merged: dict[str, Any] = state_for(path).merge_record(path.name, changes)
+        merged: dict[str, Any] = {**status_for_write(path), **changes}
+        state_for(path).write_record(path.name, merged)
         renew_lease(path.parent / LEASE_NAME, now)
     return {"ok": True, "lane": lane_id, "heartbeat": now, "status": merged.get("status")}

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -23,9 +24,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from lanes.common import COST_SOURCES, DEFAULT_CALL_TIMEOUT_S, HEARTBEAT_PHASES, LaneError, RUNS_DIR, load_manifest  # noqa: E402
 from head_publish import publish_lane  # noqa: E402
-from son_launch import merge_config  # noqa: E402
+from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, merge_config  # noqa: E402
 from lanes.gitrefs import branch_check, lane_ref  # noqa: E402
-from lanes.records import non_head_role, son_refusal  # noqa: E402
+from lanes.records import inside_son, non_head_role, son_refusal  # noqa: E402
 from lanes.amend import amend_lane, split_list  # noqa: E402
 from lanes.journal import close_superseded, fix_attempt, fold_done, walkthrough_failed  # noqa: E402
 from lanes.mergecomp import MUTEX_OPS, base_health, merge_mutex, read_routing, record_routing, routing_markdown  # noqa: E402
@@ -46,6 +47,11 @@ from lanes.leases import gc_leases  # noqa: E402
 from lanes.supervisor import gc_restore, loop, model_call, preflight, spawn  # noqa: E402
 from lanes.waiter import DEFAULT_TIMEOUT_S as WAIT_TIMEOUT_S, wait_for_change  # noqa: E402
 from plan_graph import annotate_plan, graph_check as check, graph_lease as lease  # noqa: E402
+
+
+def son_epoch() -> str | None:
+    """Lease held at launch for older command forms, with an explicit brief epoch taking precedence."""
+    return os.environ.get(SON_LEASE_EPOCH) if inside_son() else None
 
 
 def split_ids(raw: str) -> list[str]:
@@ -85,7 +91,7 @@ def add_supervisor_parsers(sub: Any) -> None:
     beat_p.add_argument("--status", choices=HEARTBEAT_PHASES, default=None, help="set the lane's phase")
     beat_p.add_argument("--reason", default=None, help="why, recorded with --status")
     beat_p.add_argument("--blocked-by", default="", help="item ids a blocked lane waits for, comma separated")
-    beat_p.add_argument("--epoch", type=int, default=None, help="the lane epoch from brief.md; an older one than the lease's is ignored")
+    beat_p.add_argument("--epoch", type=int, default=son_epoch(), help="the lane epoch from brief.md; an older one than the lease's is ignored")
     sub.add_parser("merge-order").add_argument("manifest")
     wait_p = sub.add_parser("wait", help="block until a lane's phase or exit.json changes, or the timeout")
     wait_p.add_argument("stamp")
@@ -129,7 +135,7 @@ def add_lifecycle_parsers(sub: Any) -> None:
     move_p.add_argument("--reason", default=None)
     move_p.add_argument("--blocked-by", default="", help="item ids a blocked lane waits for, comma separated")
     move_p.add_argument("--turn", type=int, default=None)
-    move_p.add_argument("--epoch", type=int, default=None, help="the lane epoch from brief.md; an older one than the lease's is ignored")
+    move_p.add_argument("--epoch", type=int, default=son_epoch(), help="the lane epoch from brief.md; an older one than the lease's is ignored")
     down_p = sub.add_parser("shutdown", help="graceful end of a run: park lanes, stop sons, close leases")
     down_p.add_argument("stamp")
     down_p.add_argument("--grace-s", type=float, default=GRACE_S, help="seconds a son gets after SIGTERM before SIGKILL")
@@ -191,7 +197,7 @@ def add_mailbox_parser(sub: Any) -> None:
     box_p.add_argument("--point", default="start", help="rules: start, vote, ship or merge")
     box_p.add_argument("--files", default="", help="request: files outside the lane, comma separated")
     box_p.add_argument("--outcome", default=None, help="decide: escalate, granted or denied")
-    box_p.add_argument("--epoch", type=int, default=None)
+    box_p.add_argument("--epoch", type=int, default=son_epoch())
     box_p.add_argument("--worktree", default=None, help="merge-go-check: the lane worktree (default: the current directory, a son's own worktree)")
 
 
@@ -240,7 +246,7 @@ def add_run_parsers(sub: Any) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs-dir", default=RUNS_DIR)
+    parser.add_argument("--runs-dir", default=None)
     parser.add_argument("--cwd", default=".")
     parser.add_argument("--no-prs", action="store_true", help="skip the open-PR file check")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -420,7 +426,22 @@ def dispatch_lifecycle(args: argparse.Namespace, runs_dir: Path, cwd: Path) -> d
 
 def dispatch(args: argparse.Namespace) -> dict[str, Any]:
     cwd: Path = Path(args.cwd)
-    runs_dir: Path = Path(args.runs_dir) if Path(args.runs_dir).is_absolute() else cwd / args.runs_dir
+    son = inside_son()
+    lane_command = args.command in ("heartbeat", "transition", "mailbox")
+    run_root = args.runs_dir
+    if son and lane_command and run_root is None:
+        run_root = os.environ.get(SON_RUNS_DIR)
+    if son and run_root is not None and not run_root.strip():
+        raise LaneError("a son's run root must not be empty")
+    runs_dir: Path = cwd / (run_root or RUNS_DIR)
+    son_write = args.command in ("heartbeat", "transition") or (
+        args.command == "mailbox" and args.op in ("ask", "need-human", "park", "request")
+    )
+    if son and son_write:
+        if not run_root or not Path(run_root).is_absolute():
+            raise LaneError("a son write needs an absolute head run root")
+        if args.epoch is None:
+            raise LaneError("a son write needs its lease epoch")
     handled: dict[str, Any] | None = dispatch_run(args, runs_dir, cwd)
     if handled is not None:
         return handled
@@ -432,7 +453,7 @@ def dispatch(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "son-command":
         remaining: float | None = spend_state(runs_dir, str(manifest["stamp"]), cwd)["remaining_usd"]
         lane_dir: Path | None = runs_dir / str(manifest["stamp"]) / args.lane if args.wrap else None
-        return son_command(manifest, args.lane, Path(args.worktree), cwd, remaining, lane_dir=lane_dir)
+        return son_command(manifest, args.lane, Path(args.worktree), cwd, remaining, lane_dir=lane_dir, runs_dir=runs_dir)
     if args.command == "spawn":
         return spawn(manifest, args.lane, Path(args.worktree), runs_dir, cwd, args.resume, args.unsafe_no_sandbox)
     if args.command == "merge-order":

@@ -21,7 +21,7 @@ Directory edition for the Claude plugin directory. Skills, roles, and documents 
 
 ## [5.11.0]
 
-_Released 2026-11-28_
+_Released 2026-11-30_
 
 The completeness loop now runs twice and is enforced by code. Nothing breaking for repositories that run a clean gap pass before they lock.
 
@@ -34,6 +34,16 @@ The completeness loop now runs twice and is enforced by code. Nothing breaking f
 
 - `lock-roadmap` and the chat lock path refuse (exit 4) until a gap pass has run for the current scope and every gap is resolved or rejected. `/dt:next` names the gap pass when it is the blocker.
 - `release-gate.py` takes `--pr-body`, and CI fails a pull request whose body has no loop gate block. CI also fails a body whose block says the gap pass is missing or an item is not yet fixed or filed, and HTML comments are stripped before the check. Dependabot pull requests are exempt, and the check runs again when a body is edited. A rejected gap is no longer added again by a later gap pass.
+
+## [5.10.5]
+
+_Released 2026-11-29_
+
+### Fixed
+
+- Son heartbeat and brief commands resolve the head run directory from linked worktrees, while son sandbox writes stay scoped to the lane.
+- Shutdown can recover a recorded son process when lane status is unreadable. Process records stay separate from lane status, exit and lease files.
+- Reconcile preserves available pull request metadata and reports partial failure while continuing to process healthy lanes.
 
 ## [5.10.4]
 

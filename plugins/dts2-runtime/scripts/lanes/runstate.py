@@ -18,14 +18,19 @@ from state_io import atomic_write
 from .common import PHASE_ALIASES, REASON_STATUS_VERSION, REASON_UNREADABLE, STATUS_VERSION, MESSAGE_VERSION, binary, BUDGET_NAME, DEFAULT_TIMEOUT_MIN, LANE_SECTIONS, LEASE_NAME, LEDGER_NAME, LEDGER_ROW, LaneError, MAX_DIFF_BYTES, MAX_SEND_BACKS, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PID_KEYS, REASON_STALLED, RESERVED_KEY, RUN_SECTIONS, SECONDS_PER_MINUTE, SEND_BACK_GLOB, SEND_BACK_NAME, SETTLED_PHASES, STATUS_CLOSED, STATUS_NAME, TERMINAL_PHASES, TIMEOUT_FIELD, UNREPORTED_KEY, WILDCARD_LANE, norm, run
 from .leases import busy, epoch_refusal, lease_epoch, read_lease, stale_epoch
 from .journal import done_groups, group_key, mark_superseded, note_fold_plan
-from .phases import heartbeat, transition  # noqa: F401 - heartbeat is re-exported for callers of this module
+from .phases import SON_TRANSITIONS, flush_son_transitions, heartbeat, transition  # noqa: F401 - heartbeat is re-exported for callers
 from .planner import read_checkin, read_setting
-from .records import append_ledger, inside_son, lane_lock, read_json_object, son_refusal  # noqa: F401 - read_json_object is re-exported
+from .records import append_ledger, flush_head_events, inside_son, lane_lock, read_json_object, record_head_event, son_refusal  # noqa: F401 - read_json_object is re-exported
 
 
 def unreadable_row(path: Path, reason: str) -> dict[str, Any]:
     """G-43: a status.json that cannot be read is the lane `incomplete` with a reason, never a crash of the whole poll."""
     return {"lane": path.parent.name, "status": PHASE_INCOMPLETE, "reason": reason, "unreadable": True}
+
+
+def newer_status(data: dict[str, Any]) -> bool:
+    version: Any = data.get("v", STATUS_VERSION)
+    return type(version) is int and version > STATUS_VERSION
 
 
 def validated_status(path: Path) -> dict[str, Any]:
@@ -37,8 +42,7 @@ def validated_status(path: Path) -> dict[str, Any]:
         return unreadable_row(path, REASON_UNREADABLE)
     if not isinstance(data, dict):
         return unreadable_row(path, REASON_UNREADABLE)
-    version: Any = data.get("v", STATUS_VERSION)
-    if isinstance(version, int) and not isinstance(version, bool) and version > STATUS_VERSION:
+    if newer_status(data):
         return {**data, "status": PHASE_INCOMPLETE, "reason": REASON_STATUS_VERSION}
     word: str = str(data.get("status", ""))
     return {**data, "status": PHASE_ALIASES[word], "reason": data.get("reason") or word} if word in PHASE_ALIASES else data
@@ -110,8 +114,8 @@ def mark_stalled(runs_dir: Path, stamp: str, path: Path, data: dict[str, Any], r
     row["snapshot"] = snapshot_stall(path.parent, path, data, now)
     transition(runs_dir, stamp, row["lane"], PHASE_INCOMPLETE, reason=REASON_STALLED,
                extra={"stalled_at": now, "snapshot": row["snapshot"]})
-    append_ledger(runs_dir, stamp, {"lane": row["lane"], "event": "stalled", "last_seen": row["last_seen"],
-                                    "snapshot": row["snapshot"]})
+    record_head_event(runs_dir, stamp, row["lane"], {"event": "stalled", "last_seen": row["last_seen"],
+                                                    "snapshot": row["snapshot"]})
 
 
 def status(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
@@ -124,12 +128,15 @@ def status(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     now: int = int(time.time())
     rows: list[dict[str, Any]] = []
     for path, data in read_status_files(runs_dir, stamp):
+        if data.get(SON_TRANSITIONS) and not newer_status(data):
+            flush_son_transitions(runs_dir, stamp, path.parent.name)
         row: dict[str, Any] = lane_status(path, data, threshold, now, stall_s)
         if row["stale"] and row["alive"]:
             row["snapshot"] = recent_snapshot(path.parent, now, stall_s) or snapshot_stall(path.parent, path, data, now)
         elif row["stale"]:
             mark_stalled(runs_dir, stamp, path, data, row, now)
         rows.append(row)
+    flush_head_events(runs_dir, stamp)
     return {"ok": True, "stamp": stamp, "stale_after_s": threshold, "stall_after_s": stall_s, "lanes": rows}
 
 

@@ -26,6 +26,7 @@ from typing import Any, Callable, Final
 
 from model_call import read_supervisor
 from proc import EXIT_FILE
+from state_io import StateError
 
 from .common import (
     LaneError, PHASE_DONE, PHASE_INCOMPLETE, PHASE_ORPHANED, PHASE_PR_OPEN, REASON_ERROR, REASON_NO_STATUS, REASON_ORPHANED,
@@ -35,7 +36,7 @@ from .gitrefs import PR_STATE_MERGED, PR_STATE_OPEN, branch_prs, gh_down, lane_r
 from .merge import inside_son, record_merged, son_refusal
 from .phases import transition
 from .records import merge_json
-from .runstate import lane_status, read_status_files, stale_after
+from .runstate import lane_status, newer_status, read_status_files, stale_after
 
 MAX_ORPHAN_RESUMES: Final[int] = 1
 ACTION_MERGED: Final[str] = "merged"
@@ -171,14 +172,24 @@ def decide(runs_dir: Path, stamp: str, path: Path, data: dict[str, Any], info: d
 
 def reconcile_lane(runs_dir: Path, stamp: str, path: Path, data: dict[str, Any], threshold: int, stall_s: int, now: int,
                    ask: AskGithub, dirty: Callable[[Any], bool], cwd: Path) -> dict[str, Any]:
-    info: dict[str, Any] = lane_status(path, data, threshold, now, stall_s)
-    prs, why = ask(cwd, lane_ref(stamp, info["lane"]))
+    invalid = data.get("unreadable") or newer_status(data)
+    lane = path.parent.name if invalid else str(data.get("lane") or path.parent.name)
+    prs, why = ask(cwd, lane_ref(stamp, lane))
     if prs is None:
         raise GithubDown(why or "GitHub did not answer")
-    action, detail, is_dirty, report = decide(runs_dir, stamp, path, data, info, prs, dirty)
-    return {"lane": info["lane"], "phase": info["phase"], "stale": info["stale"], "alive": info["alive"], "dirty": is_dirty,
-            "report": report, "pr": pr_view(pick(prs, PR_STATE_MERGED) or pick(prs, PR_STATE_OPEN) or (prs[0] if prs else None)),
-            "action": action, "detail": detail}
+    pr = pr_view(pick(prs, PR_STATE_MERGED) or pick(prs, PR_STATE_OPEN) or (prs[0] if prs else None))
+    info = {"lane": lane, "phase": data.get("status", ""), "stale": False, "alive": False}
+    try:
+        if invalid:
+            raise LaneError(f"cannot reconcile {path}: {data.get('reason', 'status-unreadable')}")
+        info = lane_status(path, data, threshold, now, stall_s)
+        action, detail, is_dirty, report = decide(runs_dir, stamp, path, data, info, prs, dirty)
+    except (LaneError, OSError, StateError) as exc:
+        return {"lane": lane, "phase": info["phase"], "stale": info["stale"], "alive": info["alive"],
+                "dirty": False, "report": False, "pr": pr, "action": ACTION_NONE,
+                "detail": "could not reconcile lane state", "status_error": str(exc)}
+    return {"lane": lane, "phase": info["phase"], "stale": info["stale"], "alive": info["alive"], "dirty": is_dirty,
+            "report": report, "pr": pr, "action": action, "detail": detail}
 
 
 def reconcile(runs_dir: Path, stamp: str, cwd: Path, now: int | None = None, ask: AskGithub = branch_prs,
@@ -195,7 +206,8 @@ def reconcile(runs_dir: Path, stamp: str, cwd: Path, now: int | None = None, ask
             rows.append(reconcile_lane(runs_dir, stamp, path, data, threshold, stall_s, clock, ask, dirty, cwd))
     except GithubDown as exc:
         return {"ok": False, "stamp": stamp, "error": str(exc), "detail": gh_down("reconcile"), "lanes": rows}
-    return {"ok": True, "stamp": stamp, "lanes": rows, "actions": {row["lane"]: row["action"] for row in rows},
+    return {"ok": not any("status_error" in row for row in rows), "stamp": stamp, "lanes": rows,
+            "actions": {row["lane"]: row["action"] for row in rows},
             "orphaned": [row["lane"] for row in rows if row["action"] in (ACTION_RESUME, ACTION_PARK)]}
 
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Briefs and the cached prompt prefix for sons and the lead (B1, N5, Q-11). Nothing here starts a process.
 
-  son-brief  <manifest> --lane L --epoch N [--max-bundle K] [--out FILE]   the ~4 KB son brief (templates/son-brief.md)
+  son-brief  <manifest> --lane L --epoch N [--max-bundle K] [--out FILE] [--runs-dir DIR]   the ~4 KB son brief
   prefix     --stamp S [--cwd D]                                            the stable cached prefix (discipline, roster, probe)
   dry-run    <manifest> --lane L --worktree W [--cwd D]                     the exact son command, env names, byte counts
   lead-brief --stamp S [--cwd D] [--task-file F] [--roster-json F] [--probe-json F]
@@ -82,9 +82,11 @@ def son_values(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: i
     }
 
 
-def son_brief(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: int = DEFAULT_MAX_BUNDLE) -> str:
+def son_brief(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: int = DEFAULT_MAX_BUNDLE, *,
+              runs_dir: Path | None = None) -> str:
     """The son's own brief: the lane facts filled into templates/son-brief.md."""
     values: dict[str, str] = son_values(manifest, lane_id, epoch, max_bundle)
+    values["runs_dir"] = shlex.quote((runs_dir or Path(RUNS_REL)).resolve().as_posix())
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), read_text(SON_TEMPLATE))
 
 
@@ -173,12 +175,13 @@ def cached_prefix(cwd: Path, stamp: str) -> str:
     return "\n".join(parts)
 
 
-def dry_run(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Path) -> dict[str, Any]:
+def dry_run(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Path, *,
+            runs_dir: Path | None = None) -> dict[str, Any]:
     """Build the exact son command and report it. Starts nothing and writes nothing: no preflight, no lease, no spawn."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import lanes
     try:
-        command: dict[str, Any] = lanes.son_command(manifest, lane_id, worktree, cwd)
+        command: dict[str, Any] = lanes.son_command(manifest, lane_id, worktree, cwd, runs_dir=runs_dir)
     except lanes.LaneError as exc:
         raise BriefError(str(exc)) from exc
     argv: list[str] = list(command["argv"])
@@ -223,10 +226,11 @@ def run_lead(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_main(args: argparse.Namespace) -> dict[str, Any]:
     if args.command == "son-brief":
-        text: str = son_brief(load_json(Path(args.manifest)), args.lane, args.epoch, args.max_bundle)
+        runs_dir: Path | None = Path(args.runs_dir) if args.runs_dir else None
+        text: str = son_brief(load_json(Path(args.manifest)), args.lane, args.epoch, args.max_bundle, runs_dir=runs_dir)
         if args.out:
             Path(args.out).parent.mkdir(parents=True, exist_ok=True)
-            Path(args.out).write_text(text, encoding="utf-8")
+            Path(args.out).write_text(text, encoding="utf-8", newline="\n")
         else:
             sys.stdout.write(text)
         return {"ok": True, "bytes": len(text.encode("utf-8")), "out": args.out}
@@ -236,7 +240,9 @@ def run_main(args: argparse.Namespace) -> dict[str, Any]:
         sys.stdout.write(cached_prefix(Path(args.cwd).resolve(), args.stamp))
         return {"ok": True}
     if args.command == "dry-run":
-        return dry_run(load_json(Path(args.manifest)), args.lane, Path(args.worktree), Path(args.cwd).resolve())
+        cwd: Path = Path(args.cwd).resolve()
+        runs_dir = cwd / args.runs_dir if args.runs_dir else None
+        return dry_run(load_json(Path(args.manifest)), args.lane, Path(args.worktree), cwd, runs_dir=runs_dir)
     raise BriefError(f"unknown command {args.command}")
 
 
@@ -249,6 +255,7 @@ def build_parser() -> argparse.ArgumentParser:
     son_p.add_argument("--epoch", type=int, required=True)
     son_p.add_argument("--max-bundle", type=int, default=DEFAULT_MAX_BUNDLE)
     son_p.add_argument("--out", default=None)
+    son_p.add_argument("--runs-dir", default=None, help="head run root (defaults to .harness/runs in the current checkout)")
     prefix_p = sub.add_parser("prefix")
     prefix_p.add_argument("--cwd", default=".")
     prefix_p.add_argument("--stamp", required=True)
@@ -257,6 +264,7 @@ def build_parser() -> argparse.ArgumentParser:
     dry_p.add_argument("--lane", required=True)
     dry_p.add_argument("--worktree", required=True)
     dry_p.add_argument("--cwd", default=".")
+    dry_p.add_argument("--runs-dir", default=None, help="head run root (defaults to .harness/runs under --cwd)")
     lead_p = sub.add_parser("lead-brief")
     lead_p.add_argument("--cwd", default=".")
     lead_p.add_argument("--stamp", required=True)

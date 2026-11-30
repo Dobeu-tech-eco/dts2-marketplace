@@ -17,17 +17,17 @@ from agent_rules import agent_of, record_spend
 from model_call import (
     fallback_used, invoke, is_terminated, parse_result, read_budget,
 )
-from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_session, version_problem, wrap_son, write_exit
+from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_process_path, son_session, version_problem, wrap_son, write_exit
 from son_stream import SonWatcher
-from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env
+from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
 from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_RUNNING, REASON_SANDBOX, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
-from .leases import gc_leases, read_lease
+from .leases import gc_leases
 from .merge import inside_son, son_refusal
-from .phases import transition
+from .phases import flush_son_transitions, status_for_write, transition
 from .planner import read_setting, son_command
-from .records import append_ledger, lane_lock, ledger_emitter, merge_json, read_json_object
+from .records import append_ledger, flush_head_events, lane_lock, ledger_emitter, merge_json, read_json_object, record_head_event
 from .runrecord import read_run, update_run
 from .runstate import attempt_usages, budget_refusal, lane_alive, pid_alive, read_status_files, record_attempts, record_unreported, release_share, reserve_share, spend_state, start_clock
 
@@ -153,7 +153,8 @@ def park(runs_dir: Path, stamp: str, lane_id: str, reason: str, detail: str, ses
     if session and session in sessions:
         changes["cost_at_park"] = sessions[session]
     transition(runs_dir, stamp, lane_id, PHASE_INCOMPLETE, reason=reason, extra=changes)
-    append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "park", "reason": reason, "detail": detail})
+    record_head_event(runs_dir, stamp, lane_id, {"event": "park", "reason": reason, "detail": detail},
+                      needs_son_status=True)
 
 
 BUDGET_TEXT: Final[re.Pattern[str]] = re.compile(r"budget limit reached|exceeded .{0,20}budget|max[- ]budget", re.I)
@@ -193,7 +194,7 @@ def claim_lane(status_path: Path) -> int | None:
     with lane_lock(status_path) as held:
         if not held:
             raise LaneError(f"lock busy for {status_path}")
-        current: dict[str, Any] = read_lease(status_path) or {}
+        current: dict[str, Any] = status_for_write(status_path)
         for key in PID_KEYS:
             if pid_alive(current.get(key)) and current.get(key) != os.getpid():
                 return int(current[key])
@@ -215,7 +216,7 @@ def spawn(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: Path
     try:
         return start_son(manifest, lane_id, worktree, runs_dir, cwd, resume, unsafe)
     finally:
-        merge_json(status_path, dict.fromkeys(PID_KEYS))
+        write_son_metadata(status_path, dict.fromkeys(PID_KEYS))
 
 
 WINDOWS_REFUSAL: Final[str] = ("native Windows has no OS sandbox: grant the unsafe_no_sandbox approval, pass "
@@ -280,6 +281,11 @@ def gc_restore(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
 def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: Path, cwd: Path, resume: bool,
               unsafe: bool = False) -> dict[str, Any]:
     stamp: str = str(manifest["stamp"])
+    if not portable.IS_WINDOWS and sandbox_config(cwd)["enabled"]:
+        try:
+            write_scope(manifest, lane_id, cwd, worktree, runs_dir=runs_dir)
+        except ValueError as exc:
+            return {"ok": False, "lane": lane_id, "reason": REASON_SANDBOX, "detail": str(exc)}
     refusal: tuple[str, str] | None = (spawn_refusal(runs_dir, stamp, cwd, lane_id)
                                        or sandbox_refusal(runs_dir, stamp, cwd, lane_id, unsafe))
     if refusal is not None:
@@ -292,7 +298,7 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": "no session_id to resume"}
     start_clock(runs_dir, stamp)
     gc_pause(runs_dir, stamp, cwd)
-    prepare_lane(cwd, stamp, lane_id)
+    prepare_lane(cwd, stamp, lane_id, runs_dir=runs_dir)
     if resume:
         gc_leases(runs_dir, int(time.time()))  # a crashed run's expired lease must not block the resumed one
     share, no_share = reserve_share(runs_dir, stamp, cwd, manifest, lane_id)
@@ -300,15 +306,15 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         park(runs_dir, stamp, lane_id, REASON_BUDGET, no_share)
         return {"ok": False, "lane": lane_id, "reason": REASON_BUDGET, "detail": no_share}
     state: dict[str, Any] = spend_state(runs_dir, stamp, cwd)
-    command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session)
     left_s: float = (state["caps"]["max_wall_minutes"] * SECONDS_PER_MINUTE
                      - (time.time() - float(state["budget"].get("started", time.time()))))
-    merge_json(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time())})
-    if read_json_object(status_path).get("status") not in SETTLED_PHASES:
-        transition(runs_dir, stamp, lane_id, PHASE_STARTING)
-    emit = ledger_emitter(runs_dir, stamp, lane_id)
+    emit = ledger_emitter(runs_dir, stamp, lane_id, defer_on_failure=True)
     lane_dir: Path = status_path.parent
     try:
+        command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir)
+        merge_json(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time())})
+        if read_json_object(status_path).get("status") not in SETTLED_PHASES:
+            transition(runs_dir, stamp, lane_id, PHASE_STARTING)
         argv, env, watcher = prepare_son(command, lane_dir, status_path, cwd, resume, emit)
         agent: str | None = agent_of(env, argv)
         call: dict[str, Any] = invoke(argv, worktree, max(left_s, 1.0), f"son:{lane_id}", emit, root=cwd,
@@ -318,13 +324,26 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
             call = {**call, "stuck": watcher.stuck}
             emit({"event": "stuck", "detail": watcher.stuck})
         parsed: dict[str, Any] | None = parse_result(call["stdout"])
-        return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, emit, cwd, agent)
+        return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, cwd, agent)
     finally:
         release_share(runs_dir, stamp, lane_id)
 
 
+def write_son_metadata(status_path: Path, changes: dict[str, Any]) -> None:
+    """A failed metadata refresh must preserve the phase and let the supervisor finish."""
+    try:
+        merge_json(status_path, changes)
+    except (OSError, LaneError) as exc:
+        print(f"warning: son status metadata was not recorded: {exc}", file=sys.stderr)
+
+
 def start_record(status_path: Path, lane_dir: Path, pid: int) -> None:
-    merge_json(status_path, {"son_pid": pid, "spawn_pid": os.getpid()})
+    try:
+        start_id = portable.process_start_id(pid)
+        atomic_write(son_process_path(lane_dir), json.dumps({"pid": pid, "start_id": start_id}) + "\n")
+    except OSError as exc:
+        print(f"warning: could not record the son's process identity: {exc}", file=sys.stderr)
+    write_son_metadata(status_path, {"son_pid": pid, "spawn_pid": os.getpid()})
     record_son_start(lane_dir, pid)
 
 
@@ -363,7 +382,7 @@ def prepare_son(command: dict[str, Any], lane_dir: Path, status_path: Path, cwd:
     session: str | None = son_session(lane_dir)
     if not resume and isinstance(session, str):
         merge_json(status_path, {"session_id": session})
-    beat = lambda: merge_json(status_path, {"heartbeat": int(time.time())})  # noqa: E731 - one short closure, used once
+    beat = lambda: write_son_metadata(status_path, {"heartbeat": int(time.time())})  # noqa: E731 - one short closure, used once
     return argv, {**command["env"], RESUME_ENV: "1"}, SonWatcher(beat)
 
 
@@ -375,7 +394,7 @@ def note_spend(cwd: Path | None, agent: str | None, usd: float | None, run_id: s
 
 
 def finish_son(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, call: dict[str, Any], parsed: dict[str, Any] | None,
-               emit: Any, cwd: Path | None = None, agent: str | None = None) -> dict[str, Any]:
+               cwd: Path | None = None, agent: str | None = None) -> dict[str, Any]:
     status_path: Path = runs_dir / stamp / lane_id / STATUS_NAME
     recorded: Any = read_json_object(status_path).get(START_MODEL_KEY)
     primary: str = recorded if isinstance(recorded, str) and recorded else (son_model(cwd) if cwd is not None else SON_MODEL)
@@ -389,18 +408,28 @@ def finish_son(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, call: d
         changes["session_id"] = session
     if fallback:
         changes["fallback_model"] = fallback
-        emit({"event": "fallback", "model": fallback, "primary": primary})
-    merge_json(status_path, changes)
+    write_son_metadata(status_path, changes)
     reason: str | None = exit_reason(call, parsed)
     phase: str = str(read_json_object(status_path).get("status", ""))
     if reason is None and phase not in TERMINAL_PHASES | {PHASE_PR_OPEN}:
         reason = REASON_NO_STATUS
     detail: str = f"exit {call['code']}, {call['retries']} retries" + (f", stuck: {call['stuck']}" if call.get("stuck") else "")
     write_exit(status_path.parent, call, parsed, reason)
+    try:
+        son_process_path(status_path.parent).unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"warning: could not remove the son's process record: {exc}", file=sys.stderr)
+    flush_son_transitions(runs_dir, stamp, lane_id)
     if reason is not None:
         park(runs_dir, stamp, lane_id, reason, detail, session)
-    emit({"event": "son-exit", "code": call["code"], "reason": reason, "cost_usd": (parsed or {}).get("cost_usd"),
-          "charged_usd": charged, "cost_known": all_known, "retries": call["retries"]})
+    if fallback:
+        record_head_event(runs_dir, stamp, lane_id, {"event": "fallback", "model": fallback, "primary": primary},
+                          needs_son_status=True)
+    record_head_event(runs_dir, stamp, lane_id, {"event": "son-exit", "code": call["code"], "reason": reason,
+                                               "cost_usd": (parsed or {}).get("cost_usd"), "charged_usd": charged,
+                                               "cost_known": all_known, "retries": call["retries"]},
+                      needs_son_status=True)
+    flush_head_events(runs_dir, stamp)
     return {"ok": reason is None, "lane": lane_id, "reason": reason, "exit": call["code"],
             "session_id": session, "cost_usd": (parsed or {}).get("cost_usd"), "charged_usd": charged,
             "cost_known": all_known, "fallback_model": fallback, "retries": call["retries"]}

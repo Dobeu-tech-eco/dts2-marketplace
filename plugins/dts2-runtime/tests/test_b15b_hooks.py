@@ -157,6 +157,16 @@ class SpawnDryRunTests(unittest.TestCase):
         self.assertEqual(self.call("Bash", {"command": "python3 scripts/lanes.py spawn lanes.json --lane a --worktree wt"}), {})
         self.assertEqual(self.call("Bash", {"command": "ls --dry-run"}), {})
 
+    def test_dry_run_uses_the_custom_head_root_and_live_epoch(self) -> None:
+        runs = self.repo / "custom head runs"
+        lane = runs / "s1" / "a"
+        lane.mkdir(parents=True)
+        (lane / "lease.json").write_text('{"epoch": 7}', encoding="utf-8")
+        result = self.call("Bash", {"command": "lanes.py --runs-dir 'custom head runs' spawn lanes.json --lane a --worktree wt --dry-run"})
+        reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn(f"--runs-dir '{runs.resolve().as_posix()}' heartbeat s1 --lane a --epoch 7", reason)
+        self.assertFalse(self.fake.with_suffix(".ran").exists())
+
     def test_unknown_lane_reports_why_without_crashing(self) -> None:
         reason = self.call("Bash", {"command": "lanes.py spawn lanes.json --lane zz --worktree wt --dry-run"})["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn("could not be composed", reason)
