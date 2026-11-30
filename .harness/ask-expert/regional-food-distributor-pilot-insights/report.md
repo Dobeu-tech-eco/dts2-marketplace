@@ -4,7 +4,7 @@ CONFIDENCE: moderate
 ## Why
 - This is the private fleet-safety app for a regional food distributor pilot, pushed 2026-11-05, and it is in the working checkout.
 - AGENTS notes and a Lovable-connected tree are present, including drizzle and supabase.
-- The older public regional-food-distributor-pilot-platform should fold into this one, not the other way around.
+- The older regional-food-distributor-pilot-platform should fold into this one, not the other way around.
 
 ## What your goal means
 A confidential client platform stays private and current. Market size is one fleet team, which is the point.
@@ -41,7 +41,7 @@ The Lovable app, the upload detectors, and the chart families.
 The pilot engagement has ended and the Lovable project is closed.
 
 ## Next step
-Keep this repo. Diff the older public platform into it before that one is archived.
+Keep this repo. Diff the older platform into it before that one is archived.
 
 ## Appendix
 Single reviewer. The three-seat panel was not seated: `dt_gate.py bridge roster.py` returned BLOCKED unsupported-runtime-script, and paid provider calls stay unexecuted in the Cursor package. Confidence is not high. The sweep goal was taken as portfolio and is not confirmed. OpenSSF Scorecard returned 404 for the probed public repo, so security scores are estimated. No archive, delete, or fold was applied.

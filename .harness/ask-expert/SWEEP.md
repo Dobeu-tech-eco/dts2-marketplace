@@ -25,7 +25,7 @@ Sorted by score, highest first. Tick only KEEP, FOLD, TEMPLATE, or ARCHIVE. DELE
 | nailpro-inventory-purchase-platform | 48 | KEEP | low | Salon inventory app. Usage is unknown, so keep is the reversible call. | Multi-tenant inventory screens. |
 | dobeu-design-system | 45 | ARCHIVE | low | Design System v2. No app installs @dobeu/tokens, but new-dobeu-net copies its values. | @dobeu/tokens and the token contract. |
 | monty-ai-fullstackdev-coder | 44 | ARCHIVE | moderate | Earlier agent package. The marketplace is the harness you ship. | AUTONOMOUS_WORKFLOWS.md if a workflow is missing. |
-| regional-food-distributor-pilot-platform | 42 | FOLD | moderate | Same regional food distributor pilot product as regional-food-distributor-pilot-insights, older and public. | Charts or migrations the November repo lacks. |
+| regional-food-distributor-pilot-platform | 42 | FOLD | moderate | Same regional food distributor pilot product as regional-food-distributor-pilot-insights, the older of the two trees. | Charts or migrations the November repo lacks. |
 | whatsapp-bot | 37 | ARCHIVE | moderate | Replit WhatsApp prototype, last push 2026-08-16, no README. | Webhook server if a client still wants WhatsApp. |
 | plugin-claudeharness | 37 | ARCHIVE | moderate | 8 KB sketch of the pipeline the marketplace already ships. | The pipeline diagram. |
 | vercel-ai-gateway-demo | 33 | ARCHIVE | moderate | Untouched Vercel AI Gateway demo. | None. |
