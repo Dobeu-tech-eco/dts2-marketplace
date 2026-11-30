@@ -22,6 +22,7 @@ from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import miniyaml  # noqa: E402
+from doctor import prepare_sandbox  # noqa: E402
 from state_io import CONFIG_REL, FileStore, LockBusy, atomic_write  # noqa: E402
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
@@ -126,14 +127,23 @@ def diff(scope: str, cwd: Path, home: Path) -> dict[str, Any]:
     return {"settings": str(target), **changes, "changed": bool(changes["added"])}
 
 
-def apply(scope: str, cwd: Path, home: Path, dry_run: bool) -> dict[str, Any]:
-    target, _, merged, changes = plan(scope, cwd, home)
-    backup: Path | None = backup_path(target) if changes["added"] and target.exists() else None
-    if changes["added"] and not dry_run:
+def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback: str | None = None) -> dict[str, Any]:
+    target = settings_path(scope, cwd, home)
+    current = load_json_object(target, missing_ok=True)
+    profile = load_json_object(TEMPLATE, missing_ok=False)
+    if sandbox_fallback:
+        profile.pop("sandbox", None)
+    merged, changes = merge(current, profile)
+    removed = bool(sandbox_fallback and "sandbox" in merged)
+    if removed:
+        del merged["sandbox"]
+    changed = bool(changes["added"] or removed)
+    backup: Path | None = backup_path(target) if changed and target.exists() else None
+    if changed and not dry_run:
         if backup is not None:
             shutil.copy2(target, backup)
         atomic_write(target, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
-    return {"settings": str(target), **changes, "changed": bool(changes["added"]), "dry_run": dry_run,
+    return {"settings": str(target), **changes, "changed": changed, "dry_run": dry_run, "sandbox_fallback": sandbox_fallback,
             "backup": str(backup) if backup else None,
             "next": f"set `{AUTONOMY_KEY}: {AUTONOMY_UNATTENDED}` in {LOCAL_SETTINGS} so the PermissionDenied hook parks the lane"}
 
@@ -141,6 +151,7 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool) -> dict[str, Any]:
 def ensure_run_profile(cwd: Path) -> dict[str, Any]:
     """Configure the permission profile and both autonomy flags for a harness run."""
     changed: list[str] = []
+    fallback = prepare_sandbox()
     with FileStore(cwd).lock(CONFIG_REL):
         updates: list[tuple[Path, str]] = []
         for name in (LOCAL_SETTINGS, CONFIG_REL):
@@ -162,7 +173,7 @@ def ensure_run_profile(cwd: Path) -> dict[str, Any]:
             if name == LOCAL_SETTINGS:
                 updated = "---\n" + updated + "---" + (body or "\n")
             updates.append((path, updated))
-        profile = apply("local", cwd, Path.home(), dry_run=False)
+        profile = apply("local", cwd, Path.home(), dry_run=False, sandbox_fallback=fallback)
         if profile["changed"]:
             changed.append(str(Path(profile["settings"]).relative_to(cwd)))
         for path, updated in updates:
@@ -170,7 +181,19 @@ def ensure_run_profile(cwd: Path) -> dict[str, Any]:
                 shutil.copy2(path, backup_path(path))
             atomic_write(path, updated)
             changed.append(str(path.relative_to(cwd)))
-    return {"changed": changed}
+    return {"changed": changed, "sandbox_fallback": fallback}
+
+
+def omit_unattended_sandbox(cwd: Path) -> None:
+    """Remove only the unattended template block if applied before preflight."""
+    profile = load_json_object(TEMPLATE, missing_ok=False)
+    for scope in ("project", "local"):
+        target = settings_path(scope, cwd, Path.home())
+        settings = load_json_object(target, missing_ok=True)
+        if settings.get("sandbox") == profile["sandbox"]:
+            shutil.copy2(target, backup_path(target))
+            del settings["sandbox"]
+            atomic_write(target, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
 
 
 def is_unattended(cwd: Path, source: dict[str, str] | None = None) -> bool:
@@ -196,6 +219,7 @@ def build_parser() -> argparse.ArgumentParser:
             child.add_argument("--scope", choices=SCOPES, default="project")
         if name == "apply":
             child.add_argument("--dry-run", action="store_true")
+            child.add_argument("--prepare-sandbox", action="store_true")
     return parser
 
 
@@ -210,7 +234,13 @@ def main() -> int:
             result = ensure_run_profile(cwd)
         else:
             home: Path = Path(args.home).resolve() if args.home else Path.home()
-            result = diff(args.scope, cwd, home) if args.command == "diff" else apply(args.scope, cwd, home, args.dry_run)
+            if args.command == "diff":
+                result = diff(args.scope, cwd, home)
+            else:
+                fallback = prepare_sandbox() if args.prepare_sandbox and not args.dry_run else None
+                result = apply(args.scope, cwd, home, args.dry_run, sandbox_fallback=fallback)
+        if fallback := result.get("sandbox_fallback"):
+            print(f"warning: OS sandbox omitted: {fallback}", file=sys.stderr)
     except (OSError, LockBusy, ProfileError) as error:
         print(f"unattended error: {error}", file=sys.stderr)
         return 1

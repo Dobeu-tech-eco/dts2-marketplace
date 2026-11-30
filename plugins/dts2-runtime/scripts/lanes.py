@@ -324,7 +324,8 @@ def dispatch_run(args: argparse.Namespace, runs_dir: Path, cwd: Path) -> dict[st
     if args.command == "plan":
         return dispatch_plan(args, runs_dir, cwd)
     if args.command == "status":
-        return {**status(runs_dir, args.stamp, cwd), "routing": read_routing(runs_dir, args.stamp)}
+        return {**status(runs_dir, args.stamp, cwd), "routing": read_routing(runs_dir, args.stamp),
+                "sandbox_fallback": read_run(runs_dir, args.stamp).sandbox_fallback}
     if args.command == "sendback":
         return sendback(runs_dir, args.stamp, args.lane, args.reason)
     if args.command == "release":

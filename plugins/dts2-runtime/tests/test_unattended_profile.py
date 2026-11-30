@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Final
+from unittest import mock
 
 from helpers import PLUGIN_ROOT
 
@@ -84,12 +85,14 @@ class ApplyTests(unittest.TestCase):
             local = root / unattended.LOCAL_SETTINGS
             local.parent.mkdir()
             local.write_text("---\nother: keep\n---\nNotes.\n", encoding="utf-8")
-            result = unattended.ensure_run_profile(root)
+            with mock.patch.object(unattended, "prepare_sandbox", return_value=None):
+                result = unattended.ensure_run_profile(root)
             self.assertEqual(len(result["changed"]), 3)
             self.assertIn("autonomy: unattended\n", config.read_text(encoding="utf-8"))
             self.assertIn("  max_turns: 12\n", config.read_text(encoding="utf-8"))
             self.assertIn("other: keep\nautonomy: unattended\n---\nNotes.", local.read_text(encoding="utf-8"))
-            self.assertEqual(unattended.ensure_run_profile(root)["changed"], [])
+            with mock.patch.object(unattended, "prepare_sandbox", return_value=None):
+                self.assertEqual(unattended.ensure_run_profile(root)["changed"], [])
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dts2-unatt-"))
@@ -103,6 +106,17 @@ class ApplyTests(unittest.TestCase):
     def run_cli(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run([sys.executable, "-I", str(SCRIPTS / "unattended.py"), *args, "--cwd", str(self.cwd), "--home", str(self.home)],
                               capture_output=True, text=True, check=False)
+
+    def test_sandbox_fallback_removes_only_the_os_layer(self) -> None:
+        initial = {"sandbox": template()["sandbox"], "model": "opus", "hooks": {"Stop": []}}
+        self.settings.write_text(json.dumps(initial), encoding="utf-8")
+        result = unattended.apply("project", self.cwd, self.home, False, sandbox_fallback="tools unavailable")
+        saved = json.loads(self.settings.read_text(encoding="utf-8"))
+        self.assertNotIn("sandbox", saved)
+        self.assertEqual(saved["model"], "opus")
+        self.assertEqual(saved["hooks"], initial["hooks"])
+        self.assertEqual(saved["permissions"], template()["permissions"])
+        self.assertEqual(json.loads(Path(result["backup"]).read_text(encoding="utf-8")), initial)
 
     def test_diff_writes_nothing(self) -> None:
         done = self.run_cli("diff")

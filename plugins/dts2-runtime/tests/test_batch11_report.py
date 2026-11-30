@@ -90,7 +90,7 @@ class DoctorRows(unittest.TestCase):
         with mock.patch.object(sys, "platform", "win32"):
             row = doctor.check_platform()
         self.assertEqual(row["status"], doctor.WARN)
-        self.assertIn("unsafe_no_sandbox", row["detail"])
+        self.assertIn("sandbox fallback", row["detail"])
         self.assertNotIn("park", row["detail"])
 
     def test_auth_names_method_not_value(self) -> None:
