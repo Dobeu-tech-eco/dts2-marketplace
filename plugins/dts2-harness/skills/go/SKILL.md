@@ -34,6 +34,7 @@ The first rung that applies wins.
 3. **Act on it.**
    - `blocked_on` is set: print `Stopped at rung <rung> (<state>): <blocked_on>` and stop. Do not look for another way forward.
    - `next_command` is `composio`: that skill starts only when the user types it. Print `Next: type /dt:composio. <reason>` and stop.
+   - Before dispatching a work run (`run` or `dpp`), run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/unattended.py" ensure-run` from the run's repo. Stop if it fails. Include its changed paths in the first run status.
    - Otherwise print `Next: /dt:<next_command>. <reason>` and run that skill now. Its own checkpoints and gates apply unchanged.
 4. **Repeat from step 1** when the command finishes. Stop when the script returns the same rung twice in a row, and report that rung as stalled with what the command left undone.
 

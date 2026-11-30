@@ -15,9 +15,10 @@ from typing import Any, Final
 import portable
 from approvals import deny_rules as approval_deny_rules
 from briefs import PREFIX_FLAG, cached_prefix
-from model_call import read_block
+from model_call import read_autonomy, read_block
 from proc import binary
 from state_io import CACHE_REL, CHECKS_SH_REL, RUNS_REL
+from unattended import AUTONOMY_UNATTENDED, ENV_VAR, is_unattended
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 GUARD: Final[Path] = PLUGIN_ROOT / "scripts" / "guard.py"
@@ -235,7 +236,10 @@ def lane_env(manifest: dict[str, Any], lane_id: str, cwd: Path) -> dict[str, str
 
 def son_env(manifest: dict[str, Any], lane_id: str, cwd: Path, source: dict[str, str] | None = None) -> dict[str, str]:
     """A son runs on the Max subscription: `scrub_env` of the parent env, plus the lane's own variables."""
-    return {**scrub_env(dict(os.environ) if source is None else source), **lane_env(manifest, lane_id, cwd)}
+    env = {**scrub_env(dict(os.environ) if source is None else source), **lane_env(manifest, lane_id, cwd)}
+    if is_unattended(cwd, source) or read_autonomy(cwd) == AUTONOMY_UNATTENDED:
+        env[ENV_VAR] = "1"
+    return env
 
 
 def sandbox_config(cwd: Path) -> dict[str, Any]:

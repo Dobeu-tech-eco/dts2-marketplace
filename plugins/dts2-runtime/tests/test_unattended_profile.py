@@ -75,6 +75,22 @@ class ProfileTemplateTests(unittest.TestCase):
 
 
 class ApplyTests(unittest.TestCase):
+    def test_run_entry_repairs_both_flags_and_preserves_other_config(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            config = root / ".harness/config.yaml"
+            config.parent.mkdir()
+            config.write_text("autonomy: attended\nbudget:\n  max_turns: 12\n", encoding="utf-8")
+            local = root / unattended.LOCAL_SETTINGS
+            local.parent.mkdir()
+            local.write_text("---\nother: keep\n---\nNotes.\n", encoding="utf-8")
+            result = unattended.ensure_run_profile(root)
+            self.assertEqual(len(result["changed"]), 3)
+            self.assertIn("autonomy: unattended\n", config.read_text(encoding="utf-8"))
+            self.assertIn("  max_turns: 12\n", config.read_text(encoding="utf-8"))
+            self.assertIn("other: keep\nautonomy: unattended\n---\nNotes.", local.read_text(encoding="utf-8"))
+            self.assertEqual(unattended.ensure_run_profile(root)["changed"], [])
+
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dts2-unatt-"))
         self.addCleanup(shutil.rmtree, self.root, True)
