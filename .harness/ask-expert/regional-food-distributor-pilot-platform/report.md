@@ -1,21 +1,21 @@
 VERDICT: FOLD
-FOLD_TARGET: baldor-safety-insights
+FOLD_TARGET: regional-food-distributor-pilot-insights
 CONFIDENCE: moderate
 
 ## Why
-- The README title is Baldor Safety Insights, the same product as baldor-safety-insights.
-- This public tree was last pushed 2026-09-19. The private insights repo was pushed 2026-11-05.
+- The README title matches the later regional food distributor pilot app (regional-food-distributor-pilot-insights).
+- This tree was last pushed 2026-09-19. The later insights repo was pushed 2026-11-05.
 - Upload types, Lovable hosting, and the chart set match the later repo.
 
 ## What your goal means
-One Baldor app should be the portfolio piece. Two trees means the older public one can drift from the private one.
+One regional food distributor pilot app should be the portfolio piece. Two trees means the older one can drift from the later one.
 
 ## Numbers that mattered
 | Number | Value | Label | Source and date |
 |---|---|---|---|
-| This repo last push | 2026-09-19 | sourced | https://github.com/Dobeu-tech-eco/baldor-safety-platform, 2026-11-12 |
-| Later repo last push | 2026-11-05 | sourced | https://github.com/Dobeu-tech-eco/baldor-safety-insights, 2026-11-12 |
-| Size | 1418 KB | sourced | https://github.com/Dobeu-tech-eco/baldor-safety-platform, 2026-11-12 |
+| This repo last push | 2026-09-19 | sourced | older repository, https://github.com/Dobeu-tech-eco, 2026-11-12 |
+| Later repo last push | 2026-11-05 | sourced | later private repository, https://github.com/Dobeu-tech-eco, 2026-11-12 |
+| Size | 1418 KB | sourced | older repository, https://github.com/Dobeu-tech-eco, 2026-11-12 |
 
 ## Scorecard
 | Factor | Score | Method | Evidence |
@@ -36,13 +36,13 @@ Overall: 42/100
 not sellable: it is a confidential fleet-safety app for one customer. Generic Next.js starters list at $17-$97 (https://themeforest.net/item/nextsaas-saas-software-startup-nextjs-template/59610421 and https://vibeboot.gumroad.com/l/saas-starter, checked 2026-11-12).
 
 ## Salvage list
-Any chart or supabase migration in this tree that is missing from baldor-safety-insights.
+Any chart or supabase migration in this tree that is missing from regional-food-distributor-pilot-insights.
 
 ## What would change the answer
 A screen here that the November repo never received.
 
 ## Next step
-Diff src/ and supabase/ against baldor-safety-insights, move anything missing, then decide on archive. Include the replit-export branch and the three unmerged cc-dev branches in that diff. Do not archive first.
+Diff src/ and supabase/ against regional-food-distributor-pilot-insights, move anything missing, then decide on archive. Include the replit-export branch and the three unmerged cc-dev branches in that diff. Do not archive first.
 
 ## Appendix
 Single reviewer. The three-seat panel was not seated: `dt_gate.py bridge roster.py` returned BLOCKED unsupported-runtime-script, and paid provider calls stay unexecuted in the Cursor package. Confidence is not high. The sweep goal was taken as portfolio and is not confirmed. OpenSSF Scorecard returned 404 for the probed public repo, so security scores are estimated. No archive, delete, or fold was applied.
