@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,26 @@ class SonBriefTests(unittest.TestCase):
 
     def test_brief_stays_near_four_kilobytes(self) -> None:
         self.assertLessEqual(len(briefs.son_brief(MANIFEST, "a", 3).encode()), 4800)
+
+    def test_generated_heartbeat_from_son_updates_head(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="son heartbeat ") as directory:
+            head = Path(directory) / "head"
+            son = Path(directory) / "son"
+            subprocess.run(["git", "init", "-q", str(head)], check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+                            "commit", "--allow-empty", "-qm", "fixture"], cwd=head, check=True)
+            subprocess.run(["git", "worktree", "add", "--detach", str(son)], cwd=head, check=True, capture_output=True)
+            manifest = head / "lanes.json"
+            manifest.write_text(json.dumps(MANIFEST), encoding="utf-8")
+            rendered = subprocess.check_output([sys.executable, "-I", str(BRIEFS), "son-brief", str(manifest),
+                                                "--lane", "a", "--epoch", "3"], cwd=head, text=True)
+            line = next(line for line in rendered.splitlines() if " heartbeat " in line)
+            command = shlex.split(line.split("`")[1].replace("${CLAUDE_PLUGIN_ROOT}", str(PLUGIN_ROOT)))
+            subprocess.run([sys.executable, *command[1:]], cwd=son, check=True, capture_output=True)
+            record = Path(".harness/runs") / MANIFEST["stamp"] / "a" / "status.json"
+            self.assertTrue((head / record).exists(), "generated heartbeat missed the head run")
+            self.assertEqual(json.loads((head / record).read_text(encoding="utf-8"))["epoch"], 3)
+            self.assertFalse((son / record).exists())
 
     def test_unknown_lane_is_an_error(self) -> None:
         with self.assertRaises(briefs.BriefError):
