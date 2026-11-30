@@ -13,6 +13,7 @@ import argparse
 import copy
 import json
 import os
+import re
 import shutil
 import sys
 from datetime import datetime, timezone
@@ -21,7 +22,7 @@ from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import miniyaml  # noqa: E402
-from state_io import atomic_write  # noqa: E402
+from state_io import CONFIG_REL, FileStore, LockBusy, atomic_write  # noqa: E402
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 TEMPLATE: Final[Path] = PLUGIN_ROOT / "templates" / "settings.unattended.json"
@@ -137,9 +138,45 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool) -> dict[str, Any]:
             "next": f"set `{AUTONOMY_KEY}: {AUTONOMY_UNATTENDED}` in {LOCAL_SETTINGS} so the PermissionDenied hook parks the lane"}
 
 
-def is_unattended(cwd: Path) -> bool:
+def ensure_run_profile(cwd: Path) -> dict[str, Any]:
+    """Configure the permission profile and both autonomy flags for a harness run."""
+    changed: list[str] = []
+    with FileStore(cwd).lock(CONFIG_REL):
+        updates: list[tuple[Path, str]] = []
+        for name in (LOCAL_SETTINGS, CONFIG_REL):
+            path: Path = cwd / name
+            original: str = path.read_text(encoding="utf-8") if path.exists() else ""
+            if name == LOCAL_SETTINGS:
+                if original.startswith("---\n"):
+                    header, boundary, body = original[4:].partition("\n---")
+                    if not boundary:
+                        raise ProfileError(f"unterminated frontmatter in {name}")
+                else:
+                    header, body = "", "\n" + original
+            else:
+                header, body = original, ""
+            if miniyaml.parse(header).get(AUTONOMY_KEY) == AUTONOMY_UNATTENDED:
+                continue
+            rows: str = re.sub(r"^autonomy:[^\n]*\n?", "", header, flags=re.MULTILINE)
+            updated: str = rows.rstrip("\n") + ("\n" if rows.strip("\n") else "") + "autonomy: unattended\n"
+            if name == LOCAL_SETTINGS:
+                updated = "---\n" + updated + "---" + (body or "\n")
+            updates.append((path, updated))
+        profile = apply("local", cwd, Path.home(), dry_run=False)
+        if profile["changed"]:
+            changed.append(str(Path(profile["settings"]).relative_to(cwd)))
+        for path, updated in updates:
+            if path.exists():
+                shutil.copy2(path, backup_path(path))
+            atomic_write(path, updated)
+            changed.append(str(path.relative_to(cwd)))
+    return {"changed": changed}
+
+
+def is_unattended(cwd: Path, source: dict[str, str] | None = None) -> bool:
     """True when `autonomy: unattended` is set in .claude/dts2-harness.local.md or DTS2_UNATTENDED is a true word."""
-    if os.environ.get(ENV_VAR, "").strip().lower() in TRUE_WORDS:
+    env = os.environ if source is None else source
+    if env.get(ENV_VAR, "").strip().lower() in TRUE_WORDS:
         return True
     try:
         text: str = (cwd / LOCAL_SETTINGS).read_text(encoding="utf-8")
@@ -151,10 +188,10 @@ def is_unattended(cwd: Path) -> bool:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
-    for name in ("diff", "apply", "status"):
+    for name in ("diff", "apply", "status", "ensure-run"):
         child = sub.add_parser(name)
         child.add_argument("--cwd", default=None, help="project directory (default: current)")
-        if name != "status":
+        if name in ("diff", "apply"):
             child.add_argument("--home", default=None, help="home directory (default: the user's home)")
             child.add_argument("--scope", choices=SCOPES, default="project")
         if name == "apply":
@@ -168,10 +205,13 @@ def main() -> int:
     if args.command == "status":
         print(json.dumps({"unattended": is_unattended(cwd)}))
         return 0
-    home: Path = Path(args.home).resolve() if args.home else Path.home()
     try:
-        result: dict[str, Any] = diff(args.scope, cwd, home) if args.command == "diff" else apply(args.scope, cwd, home, args.dry_run)
-    except ProfileError as error:
+        if args.command == "ensure-run":
+            result = ensure_run_profile(cwd)
+        else:
+            home: Path = Path(args.home).resolve() if args.home else Path.home()
+            result = diff(args.scope, cwd, home) if args.command == "diff" else apply(args.scope, cwd, home, args.dry_run)
+    except (OSError, LockBusy, ProfileError) as error:
         print(f"unattended error: {error}", file=sys.stderr)
         return 1
     print(json.dumps(result, indent=2))
