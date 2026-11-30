@@ -21,7 +21,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from son_launch import merge_config  # noqa: E402
+from son_launch import SON_RUNS_DIR, merge_config  # noqa: E402
 from state_io import MERGE_GUARD_LOG_REL, RUNS_REL, append_text  # noqa: E402
 
 LOG_NAME: Final[str] = MERGE_GUARD_LOG_REL
@@ -535,11 +535,46 @@ def interpreter_script(words: list[str]) -> str | None:
 def is_harness_script(word: str) -> bool:
     """True when `word` is a file directly inside the installed plugin's scripts/ folder. That path sits under
     ~/.claude/plugins/, so without this the `.claude` write rule denied every harness script a son runs (D74)."""
+    if word == "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py":
+        plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+        if not plugin_root:
+            return False
+        word = str(Path(plugin_root) / "scripts" / "lanes.py")
     try:
         resolved: Path = Path(os.path.expanduser(word)).resolve()
     except (OSError, RuntimeError, ValueError):
         return False
     return resolved.parent == HARNESS_SCRIPTS and resolved.suffix == ".py"
+
+
+def lane_root_argument(words: list[str], script: str | None) -> int | None:
+    """The launcher's exact run root is routing data for the installed heartbeat and phase commands."""
+    if script is None or Path(script).name != "lanes.py":
+        return None
+    index = words.index(script) + 1
+    arguments = words[index:index + 3]
+    root = os.environ.get(SON_RUNS_DIR)
+    if len(arguments) == 3 and root and arguments[:2] == ["--runs-dir", root] and arguments[2] in ("heartbeat", "transition"):
+        return index + 1
+    return None
+
+
+def is_lane_handoff(raw: str, prefix: str) -> bool:
+    """Recognize only the son report and question notes in its launcher-assigned lane."""
+    root = os.environ.get(SON_RUNS_DIR)
+    ids = re.fullmatch(r"dts2/([A-Za-z0-9][A-Za-z0-9_-]*)/lane-([A-Za-z0-9][A-Za-z0-9_-]*)", prefix)
+    if not root or ids is None:
+        return False
+    try:
+        destination = Path(raw).expanduser()
+        if raw not in (str(destination), destination.as_posix()) or not destination.is_absolute() or destination.resolve() != destination:
+            return False
+        relative = destination.relative_to(Path(root) / ids[1] / ids[2])
+    except (OSError, RuntimeError, ValueError):
+        return False
+    return relative == Path("report.md") or (
+        relative.parent == Path("questions") and re.fullmatch(r"[qh]?[0-9]+\.md", relative.name) is not None
+    )
 
 
 def son_path_denial(tool: str, tool_input: dict[str, Any], command: str, prefix: str) -> str | None:
@@ -549,7 +584,8 @@ def son_path_denial(tool: str, tool_input: dict[str, Any], command: str, prefix:
     paths: list[str] = [str(tool_input[k]) for k in PATH_KEYS if isinstance(tool_input.get(k), str)]
     if tool in READ_TOOLS | WRITE_TOOLS and any(is_secret_path(p) for p in paths):
         return "reading credentials (ssh keys, .env files, cloud credential paths) is denied for a son"
-    if tool in WRITE_TOOLS and any(is_protected_write(p) for p in paths):
+    if tool in WRITE_TOOLS and any(is_protected_write(p) and not (tool in ("Edit", "Write") and is_lane_handoff(p, prefix))
+                                   for p in paths):
         return "writing .claude/, .mcp.json, merge-go.md or .git/hooks is denied for a son"
     for words, redirects in parts_of(command, 0) if tool == "Bash" else []:
         flat: list[str] = [*path_words(words), *(t for _op, t in redirects if t)]
@@ -558,7 +594,10 @@ def son_path_denial(tool: str, tool_input: dict[str, Any], command: str, prefix:
         writes: bool = bool(words) and Path(words[0]).name in WRITE_COMMANDS
         script: str | None = interpreter_script(words)
         exempt: str | None = script if script is not None and is_harness_script(script) else None
-        written: list[str] = [*(w for w in flat if writes and w != exempt), *(t for op, t in redirects if ">" in op and t)]
+        route = lane_root_argument(words, exempt)
+        write_words = [word for index, word in enumerate(words) if index != route]
+        written: list[str] = [*(w for w in path_words(write_words) if writes and w != exempt),
+                              *(t for op, t in redirects if ">" in op and t)]
         if any(is_protected_write(w) for w in written if looks_like_path(w)):
             return "writing .claude/, .mcp.json, merge-go.md or .git/hooks is denied for a son"
     return None

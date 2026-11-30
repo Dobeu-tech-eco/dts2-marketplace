@@ -61,7 +61,7 @@ class SkillTests(unittest.TestCase):
 
     def test_autopilot_son_stamps_heartbeat_and_council_seats_share_the_limit(self) -> None:
         text = skill("autopilot")
-        self.assertIn("lanes.py\" heartbeat", text)
+        self.assertIn('lanes.py" --runs-dir "$DTS2_SON_RUNS_DIR" heartbeat <stamp> --lane <lane> --epoch <epoch>', text)
         self.assertIn("lanes.py call", text)
 
 

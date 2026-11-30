@@ -70,6 +70,8 @@ MERGE_GO_NAME: Final[str] = "merge-go.md"
 PROBE_LANE: Final[str] = "preflight"  # the preflight probe is not a lane: it has no builders and no grant file
 BUILDERS_VAR: Final[str] = "DTS2_BUILDERS_DIR"
 SON_MARKER: Final[str] = "DTS2_SON"  # set in every son's env; lanes.py refuses the merge-granting commands when present
+SON_RUNS_DIR: Final[str] = "DTS2_SON_RUNS_DIR"
+SON_LEASE_EPOCH: Final[str] = "DTS2_SON_LEASE_EPOCH"
 SETTING_SOURCES: Final[str] = "local"  # `--setting-sources` takes user, project, local; local-only drops shared hooks and allow rules
 GIT_TIMEOUT_S: Final[int] = 20
 GUARDED_TOOLS: Final[str] = "Bash|Read|Edit|Write|Glob|Grep|NotebookEdit"
@@ -271,15 +273,15 @@ def builders_dir(cwd: Path, lane_id: str) -> Path:
     return root.parent / f"{root.name}-dts2-{slug(lane_id)}-builders"
 
 
-def lane_grant_file(cwd: Path, stamp: str, lane_id: str) -> Path:
-    return cwd.resolve() / RUNS_DIR / stamp / lane_id / MERGE_GO_NAME
+def lane_grant_file(cwd: Path, stamp: str, lane_id: str, *, runs_dir: Path | None = None) -> Path:
+    return (runs_dir or cwd / RUNS_DIR).resolve() / stamp / lane_id / MERGE_GO_NAME
 
 
-def prepare_lane(cwd: Path, stamp: str, lane_id: str) -> None:
+def prepare_lane(cwd: Path, stamp: str, lane_id: str, *, runs_dir: Path | None = None) -> None:
     """What the sandbox paths need to exist: the builders directory, and a placeholder merge-go.md (denied for writing, so a
     son cannot create it; the head replaces it when it grants). A real grant is never overwritten."""
     builders_dir(cwd, lane_id).mkdir(parents=True, exist_ok=True)
-    grant: Path = lane_grant_file(cwd, stamp, lane_id)
+    grant: Path = lane_grant_file(cwd, stamp, lane_id, runs_dir=runs_dir)
     if not grant.exists():
         grant.parent.mkdir(parents=True, exist_ok=True)
         grant.write_text("# No merge grant for this lane yet.\n", encoding="utf-8")
@@ -294,7 +296,8 @@ def approval_files(root: Path, worktree: Path) -> list[str]:
     return [str(base / APPROVAL_FILE) for base in (root, worktree.resolve())]
 
 
-def write_scope(manifest: dict[str, Any], lane_id: str, cwd: Path, worktree: Path) -> tuple[list[str], list[str]]:
+def write_scope(manifest: dict[str, Any], lane_id: str, cwd: Path, worktree: Path, *,
+                runs_dir: Path | None = None) -> tuple[list[str], list[str]]:
     """(allowWrite, denyWrite) for one son. Sandbox protected paths cover `.git/hooks` and `.git/config` only inside the
     working directory, and a linked worktree commits into the main repo's git dir, so the deny entries are explicit (a
     trailing `/**` is the only wildcard these lists honour on Linux). The lane's run dir is writable except its merge-go.md,
@@ -302,17 +305,24 @@ def write_scope(manifest: dict[str, Any], lane_id: str, cwd: Path, worktree: Pat
     root: Path = cwd.resolve()
     common: Path = git_common_dir(root)
     stamp: str = str(manifest["stamp"])
-    lane_dir: Path = root / RUNS_DIR / stamp / lane_id
-    allow: list[str] = [str(root / CACHE_DIR), str(common), str(lane_dir), str(worktree.resolve())]
+    grant: Path = lane_grant_file(root, stamp, lane_id, runs_dir=runs_dir)
+    lane_dir: Path = grant.parent
+    broad: list[Path] = [(root / CACHE_DIR).resolve(), common, worktree.resolve()]
+    if lane_id != PROBE_LANE:
+        broad.append(builders_dir(root, lane_id).resolve())
+    run_root = lane_dir.parent.parent
+    if run_root != (root / RUNS_DIR).resolve() and any(run_root.is_relative_to(p) or p.is_relative_to(run_root) for p in broad):
+        raise ValueError(f"custom run root overlaps a sandbox write path: {run_root}")
+    allow: list[str] = [*(str(path) for path in broad), str(lane_dir)]
     deny: list[str] = [str(common / "hooks"), str(common / "config"), *approval_files(root, worktree),
                        *existing([common / "modules", *sorted((common / "worktrees").glob("*/config.worktree"))])]
     if lane_id != PROBE_LANE:
-        allow.append(str(builders_dir(root, lane_id)))
-        deny.append(str(lane_grant_file(root, stamp, lane_id)))
+        deny.append(str(grant))
     return allow, deny
 
 
-def son_settings(cwd: Path, manifest: dict[str, Any], lane_id: str, worktree: Path) -> dict[str, Any]:
+def son_settings(cwd: Path, manifest: dict[str, Any], lane_id: str, worktree: Path, *,
+                 runs_dir: Path | None = None) -> dict[str, Any]:
     """The settings a son runs with: the deny hook, and the sandbox with default-deny egress when it is on."""
     hook: dict[str, Any] = {"type": "command", "timeout": 10,
                             "command": f'python3 -I "{GUARD}" --mode son'}
@@ -320,7 +330,7 @@ def son_settings(cwd: Path, manifest: dict[str, Any], lane_id: str, worktree: Pa
                                 "permissions": {"deny": deny_list()}}
     box: dict[str, Any] = sandbox_config(cwd)
     if box["enabled"] and not portable.IS_WINDOWS:  # native Windows has no OS sandbox; failIfUnavailable would fail every son
-        allow, deny = write_scope(manifest, lane_id, cwd, worktree)
+        allow, deny = write_scope(manifest, lane_id, cwd, worktree, runs_dir=runs_dir)
         settings["sandbox"] = {
             "enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False,
             "network": {"allowedDomains": box["domains"], "strictAllowlist": True},
@@ -334,7 +344,8 @@ def deny_list() -> list[str]:
     return [*DISALLOWED, *approval_deny_rules()]
 
 
-def launch_flags(cwd: Path, mode: str, manifest: dict[str, Any], lane_id: str, worktree: Path) -> list[str]:
+def launch_flags(cwd: Path, mode: str, manifest: dict[str, Any], lane_id: str, worktree: Path, *,
+                 runs_dir: Path | None = None) -> list[str]:
     """Permission mode, tool allowlist, deny list and explicit settings for one son. No `--bare`: bare mode ignores hooks
     passed with `--settings` and in a loaded plugin, and drops OAuth and keychain auth. `--setting-sources local` isolates
     the son from user and project settings instead. `--append-system-prompt` carries the shared prefix (discipline, roster,
@@ -342,7 +353,7 @@ def launch_flags(cwd: Path, mode: str, manifest: dict[str, Any], lane_id: str, w
     return [PREFIX_FLAG, cached_prefix(cwd, str(manifest["stamp"])), "--setting-sources", SETTING_SOURCES,
             "--permission-mode", safe_permission_mode(mode), "--tools", TOOLS, "--allowedTools", ",".join(allowed_tools(cwd)),
             "--disallowedTools", ",".join(deny_list()),
-            "--settings", json.dumps(son_settings(cwd, manifest, lane_id, worktree), separators=(",", ":")),
+            "--settings", json.dumps(son_settings(cwd, manifest, lane_id, worktree, runs_dir=runs_dir), separators=(",", ":")),
             "--strict-mcp-config", "--mcp-config", '{"mcpServers":{}}']
 
 

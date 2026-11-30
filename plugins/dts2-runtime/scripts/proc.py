@@ -359,6 +359,28 @@ def son_session(lane_dir: Path) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
+def son_process_path(lane_dir: Path) -> Path:
+    """The supervisor's process record sits outside its son's writable lane directory."""
+    return lane_dir.parent / ".head-son-processes" / f"{lane_dir.name}.process.json"
+
+
+def recorded_son_process(lane_dir: Path) -> tuple[int, str] | None:
+    record = read_record(son_process_path(lane_dir))
+    pid, started = record.get("pid"), record.get("start_id")
+    if type(pid) is not int or pid <= 1 or pid == os.getpid() or not isinstance(started, str) or not started:
+        return None
+    return pid, started
+
+
+def is_recorded_son(pid: int, started: str) -> bool:
+    if portable.process_start_id(pid) != started:
+        return False
+    try:
+        return portable.group_of(pid) == pid and pid != portable.own_group()
+    except OSError:
+        return False
+
+
 def record_son_start(lane_dir: Path, pid: int) -> None:
     """Note the son's pid and process group (the son is its own session leader, so they are the same) in son.json."""
     try:

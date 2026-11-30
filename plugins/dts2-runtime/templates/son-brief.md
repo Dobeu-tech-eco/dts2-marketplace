@@ -20,7 +20,7 @@ Tasks:
 {{tasks}}
 
 ## Where things live
-- Run dir: `.harness/runs/{{stamp}}/{{lane}}/`. Write `status.json`, `report.md` and your receipts there and nowhere else under `.harness/`.
+- Run dir: `$DTS2_SON_RUNS_DIR/{{stamp}}/{{lane}}/` in the head checkout. Include receipts in `report.md`. Use the heartbeat command below for `status.json`.
 - `harness-lock.py --role son` refuses the shared records (`state.md`, `lessons.md`, `end-state.md`). The head folds your result in when you finish. Put lessons for the head in `report.md`.
 - `$DTS2_BUILDERS_DIR` is the one directory outside the repo where builder worktrees may go.
 
@@ -31,7 +31,7 @@ Tasks:
 4. Commit on `{{branch}}` (builder branches merge into it) and stop; the head publishes: it pushes the branch and opens the PR. You never push or open a PR.
 
 ## Heartbeat and phase
-- At every turn boundary: `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py" heartbeat {{stamp}} --lane {{lane}}`.
+- At every turn boundary: `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py" --runs-dir {{runs_dir}} heartbeat {{stamp}} --lane {{lane}} --epoch {{epoch}}`.
 - Set the phase only through that script, never by writing `status.json`: `--status pr-open` once your last commit is in and you wait for `merge-go.md`, then `--status done`, `--status blocked` or `--status incomplete` (with `--reason "..."`) at the end.
 
 ## Questions

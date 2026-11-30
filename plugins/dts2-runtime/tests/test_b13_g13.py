@@ -14,6 +14,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Any, Final
+from unittest.mock import patch
 
 from helpers import PLUGIN_ROOT
 
@@ -22,9 +23,11 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from lanes.common import LaneError, MODEL_LEDGER_NAME  # noqa: E402
-from lanes.phases import ACTOR_HEAD, ACTOR_SON, ALL_PHASES, LEGAL, transition  # noqa: E402
+from lanes.phases import ACTOR_HEAD, ACTOR_SON, ALL_PHASES, LEGAL, flush_son_transitions, transition  # noqa: E402
+from lanes.records import HEAD_LEDGER_PENDING, append_ledger, flush_head_events, ledger_emitter, read_ledger_rows, record_head_event  # noqa: E402
+from lanes.runstate import status  # noqa: E402
 from lanes.shutdown import shutdown  # noqa: E402
-from lanes.supervisor import park  # noqa: E402
+from lanes.supervisor import finish_son, park, start_record  # noqa: E402
 
 CLI: Final[Path] = SCRIPTS / "lanes.py"
 STAMP: Final[str] = "20261105-7"
@@ -100,6 +103,60 @@ class LegalTableTests(Base):
 
 
 class TransitionWriteTests(Base):
+    def test_deferred_events_keep_their_order_when_the_wall_clock_moves_back(self) -> None:
+        clock = [1_796_001_000_000_000_002, 1_796_001_000_000_000_001]
+        with (patch("lanes.records.time.time_ns", side_effect=clock),
+              patch("lanes.records.append_ledger", side_effect=LaneError("ledger lock busy"))):
+            record_head_event(self.runs, STAMP, "a", {"event": "park"})
+            record_head_event(self.runs, STAMP, "a", {"event": "son-exit"})
+        flush_head_events(self.runs, STAMP)
+        self.assertEqual([row["event"] for row in self.ledger()], ["park", "son-exit"])
+
+    def test_head_phase_survives_interruption_before_ledger_delivery(self) -> None:
+        self.seed("starting")
+        with patch("lanes.phases.flush_head_events", side_effect=InterruptedError("after phase commit")):
+            with self.assertRaises(InterruptedError):
+                transition(self.runs, STAMP, "a", "incomplete", reason="paused")
+        self.assertEqual(self.saved()["status"], "incomplete")
+        self.assertEqual(self.ledger(), [])
+        read_text = Path.read_text
+
+        def temporarily_unreadable(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == self.status_file():
+                raise PermissionError("status temporarily unreadable")
+            return read_text(path, *args, **kwargs)
+
+        with patch("pathlib.Path.read_text", temporarily_unreadable):
+            flush_head_events(self.runs, STAMP)
+            with self.assertRaisesRegex(LaneError, "cannot read status"):
+                transition(self.runs, STAMP, "a", "blocked")
+            start_record(self.status_file(), self.status_file().parent, 123)
+        self.assertEqual(self.saved()["status"], "incomplete")
+        self.assertEqual(json.loads((self.status_file().parent / "son.json").read_bytes())["pid"], 123)
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(transition(self.runs, STAMP, "a", "incomplete")["ok"])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([(row["from"], row["to"]) for row in self.ledger()], [("starting", "incomplete")])
+
+    def test_bad_pending_record_does_not_block_another_lane(self) -> None:
+        folder = self.runs / STAMP / HEAD_LEDGER_PENDING
+        folder.mkdir(parents=True)
+        broken = folder / "0-bad.json"
+        broken.write_text('{"event": ', encoding="utf-8")
+        record_head_event(self.runs, STAMP, "b", {"event": "son-exit", "code": 0})
+        self.assertTrue(broken.exists())
+        self.assertEqual([(row["lane"], row["event"]) for row in self.ledger()], [("b", "son-exit")])
+
+    def test_head_transition_waits_for_the_son_event_that_precedes_it(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "pr-open", actor=ACTOR_SON)["ok"])
+        with patch("lanes.phases.append_ledger", side_effect=LaneError("ledger lock busy during son append")):
+            self.assertTrue(transition(self.runs, STAMP, "a", "incomplete")["ok"])
+        self.assertEqual(self.saved()["status"], "incomplete")
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([(row["actor"], row["to"]) for row in self.ledger()], [(ACTOR_SON, "pr-open"), (ACTOR_HEAD, "incomplete")])
+
     def test_move_stamps_heartbeat_reason_and_a_ledger_line(self) -> None:
         self.seed("starting")
         result = transition(self.runs, STAMP, "a", "blocked", reason="awaiting-items", blocked_by=["S1"], turn=3, now=1000)
@@ -145,6 +202,10 @@ class SonTests(Base):
         self.assertIn("head's move", refused["detail"])
         self.assertFalse(transition(self.runs, STAMP, "a", "orphaned")["ok"])
         self.assertTrue(transition(self.runs, STAMP, "a", "blocked", reason="x")["ok"])
+        flush_son_transitions(self.runs, STAMP, "a")
+        self.assertEqual(self.ledger(), [])
+        del os.environ["DTS2_SON_BRANCH_PREFIX"]
+        flush_son_transitions(self.runs, STAMP, "a")
         self.assertEqual(self.ledger()[-1]["actor"], ACTOR_SON)
 
     def test_heartbeat_status_goes_through_the_table(self) -> None:
@@ -153,6 +214,28 @@ class SonTests(Base):
         self.assertEqual(code, 2)
         self.assertIn("illegal move", out["detail"])
         self.assertEqual(self.saved()["status"], "done")
+
+    def test_son_transition_succeeds_when_shared_ledger_is_unwritable(self) -> None:
+        self.seed("starting")
+        self.seed("starting", lane="b")
+        with patch("lanes.phases.append_ledger", side_effect=PermissionError("shared ledger is read-only")):
+            result = transition(self.runs, STAMP, "a", "incomplete", actor=ACTOR_SON, reason="paused")
+            self.assertTrue(result["ok"])
+            self.assertTrue(transition(self.runs, STAMP, "a", "incomplete", actor=ACTOR_SON)["ok"])
+        self.assertEqual(self.saved()["status"], "incomplete")
+        self.assertEqual(self.saved("b")["status"], "starting")
+        self.assertEqual(self.ledger(), [])
+        def interrupted_append(runs: Path, stamp: str, event: dict[str, Any]) -> None:
+            append_ledger(runs, stamp, event)
+            raise OSError("interrupted after append")
+
+        before = self.status_file().stat().st_mtime_ns
+        with patch("lanes.phases.append_ledger", side_effect=interrupted_append):
+            flush_son_transitions(self.runs, STAMP, "a")
+        flush_son_transitions(self.runs, STAMP, "a")
+        self.assertEqual(self.status_file().stat().st_mtime_ns, before)
+        self.assertEqual([(row["lane"], row["from"], row["to"], row["actor"], row["reason"]) for row in self.ledger()],
+                         [("a", "starting", "incomplete", ACTOR_SON, "paused")])
 
     def test_transition_command(self) -> None:
         self.seed("starting")
@@ -164,6 +247,95 @@ class SonTests(Base):
         self.assertEqual(code, 0)
         code, out = self.cli("transition", STAMP, "--lane", "a", "--to", "blocked")
         self.assertEqual(code, 2)
+
+    def test_son_transition_retries_after_a_short_ledger_append(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "incomplete", actor=ACTOR_SON)["ok"])
+        original_write = os.write
+
+        def short_append(descriptor: int, payload: bytes) -> int:
+            if payload.startswith(b'{"actor": "son"'):
+                return original_write(descriptor, payload[:20])
+            return original_write(descriptor, payload)
+
+        with patch("state_io.os.write", side_effect=short_append):
+            flush_son_transitions(self.runs, STAMP, "a")
+        self.assertEqual(read_ledger_rows(self.runs, STAMP), [])
+        flush_son_transitions(self.runs, STAMP, "a")
+        flush_son_transitions(self.runs, STAMP, "a")
+        rows = read_ledger_rows(self.runs, STAMP)
+        self.assertEqual([(row["lane"], row["from"], row["to"]) for row in rows], [("a", "starting", "incomplete")])
+
+    def test_head_parks_and_records_exit_while_the_ledger_lock_is_busy(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "pr-open", actor=ACTOR_SON)["ok"])
+        emit = ledger_emitter(self.runs, STAMP, "a", defer_on_failure=True)
+        call = {"code": 1, "timed_out": False, "retries": 0, "stdout": ""}
+        with (patch("lanes.records.append_ledger", side_effect=LaneError("ledger lock busy")),
+              patch("lanes.phases.append_ledger", side_effect=LaneError("ledger lock busy"))):
+            emit({"event": "retry", "attempt": 1})
+            self.assertFalse(finish_son(self.runs, STAMP, "a", self.repo, call, None)["ok"])
+        self.assertEqual(self.saved()["status"], "incomplete")
+        self.assertTrue((self.status_file().parent / "exit.json").exists())
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        rows = self.ledger()
+        self.assertEqual([row["event"] for row in rows], ["transition", "retry", "transition", "park", "son-exit"])
+        self.assertEqual([row["actor"] for row in rows if row["event"] == "transition"], [ACTOR_SON, ACTOR_HEAD])
+
+    def test_successful_exit_waits_for_its_final_son_transition(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "pr-open", actor=ACTOR_SON)["ok"])
+        call = {"code": 0, "timed_out": False, "retries": 0, "stdout": ""}
+        with patch("lanes.phases.append_ledger", side_effect=LaneError("temporary son append failure")):
+            self.assertTrue(finish_son(self.runs, STAMP, "a", self.repo, call, None)["ok"])
+        self.assertTrue((self.status_file().parent / "exit.json").exists())
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([row["event"] for row in self.ledger()], ["transition", "son-exit"])
+
+    def test_park_waits_for_a_sons_incomplete_transition(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "incomplete", actor=ACTOR_SON)["ok"])
+        call = {"code": 1, "timed_out": False, "retries": 0, "stdout": ""}
+        with patch("lanes.phases.append_ledger", side_effect=LaneError("temporary son append failure")):
+            self.assertFalse(finish_son(self.runs, STAMP, "a", self.repo, call, None)["ok"])
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([row["event"] for row in self.ledger()], ["transition", "park", "son-exit"])
+
+    def test_fallback_waits_for_a_sons_pr_open_transition(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "pr-open", actor=ACTOR_SON)["ok"])
+        call = {"code": 0, "timed_out": False, "retries": 0, "stdout": ""}
+        parsed = {"fallback": "claude-sonnet-test"}
+        with patch("lanes.phases.append_ledger", side_effect=LaneError("temporary son append failure")):
+            self.assertTrue(finish_son(self.runs, STAMP, "a", self.repo, call, parsed)["ok"])
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([row["event"] for row in self.ledger()], ["transition", "fallback", "son-exit"])
+
+    def test_successful_exit_waits_for_a_readable_status_after_writing_its_receipt(self) -> None:
+        self.seed("starting")
+        self.assertTrue(transition(self.runs, STAMP, "a", "pr-open", actor=ACTOR_SON)["ok"])
+        call = {"code": 0, "timed_out": False, "retries": 0, "stdout": ""}
+        receipt = self.status_file().parent / "exit.json"
+        read_text = Path.read_text
+
+        def unreadable_after_exit(path: Path, *args: Any, **kwargs: Any) -> str:
+            if path == self.status_file() and receipt.exists():
+                raise PermissionError("status temporarily unreadable")
+            return read_text(path, *args, **kwargs)
+
+        with patch("pathlib.Path.read_text", unreadable_after_exit):
+            self.assertTrue(finish_son(self.runs, STAMP, "a", self.repo, call, None)["ok"])
+        self.assertTrue(receipt.exists())
+        self.assertEqual(self.ledger(), [])
+        self.assertTrue(status(self.runs, STAMP, self.repo)["ok"])
+        self.assertEqual([row["event"] for row in self.ledger()], ["transition", "son-exit"])
 
 
 class SoleWriterTests(Base):
@@ -219,6 +391,80 @@ class ShutdownTests(Base):
         self.assertEqual(json.loads(lease.read_text(encoding="utf-8"))["status"], "closed")
         self.assertEqual(self.saved("b")["status"], "done")
         self.assertFalse(rows["b"]["parked"])
+
+    def test_shutdown_preserves_unreadable_status_and_cleans_up_every_lane(self) -> None:
+        self.seed("starting")
+        bad = self.status_file()
+        bad.write_text("{", encoding="utf-8")
+        self.seed("starting", lane="b", son_pid=1234)
+        for lane in ("a", "b"):
+            lease = self.status_file(lane).with_name("lease.json")
+            lease.write_text(json.dumps({"status": "active", "epoch": 2}), encoding="utf-8")
+        budget = bad.parent.parent / "budget.json"
+        budget.write_text(json.dumps({"reserved_usd": {"a": 2, "b": 3}}), encoding="utf-8")
+        signals: list[tuple[int, int]] = []
+
+        with (patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid == 1234 and not signals),
+              patch("lanes.shutdown.gc_restore", return_value={"restored": True}) as restore):
+            result = shutdown(self.runs, STAMP, self.repo, signaller=lambda pid, sig: signals.append((pid, sig)))
+
+        self.assertFalse(result["ok"])
+        self.assertTrue(result["gc_restored"])
+        restore.assert_called_once_with(self.runs, STAMP, self.repo)
+        bad_row, good_row = result["lanes"]
+        self.assertIn("status_error", bad_row)
+        self.assertFalse(bad_row["parked"])
+        self.assertTrue(good_row["parked"])
+        self.assertEqual(signals, [(1234, signal.SIGTERM)])
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+        self.assertIsNone(self.saved("b")["son_pid"])
+        for lane in ("a", "b"):
+            lease = self.status_file(lane).with_name("lease.json")
+            self.assertEqual(json.loads(lease.read_text(encoding="utf-8"))["status"], "closed")
+        self.assertEqual(json.loads(budget.read_text(encoding="utf-8"))["reserved_usd"], {})
+
+    def test_head_process_records_cannot_match_lane_file_scans(self) -> None:
+        lanes = ("exit", "lease", "status")
+        with (patch("portable.process_start_id", return_value="test-process"),
+              patch("portable.group_of", side_effect=lambda pid: pid)):
+            for index, lane in enumerate(lanes):
+                self.seed("starting", lane=lane)
+                path = self.status_file(lane)
+                start_record(path, path.parent, 5000 + index)
+        run_dir = self.runs / STAMP
+        self.assertEqual(sorted(path.parent.name for path in run_dir.glob("*/status.json")), list(lanes))
+        self.assertEqual(list(run_dir.glob("*/exit.json")), [])
+        self.assertEqual(list(run_dir.glob("*/lease.json")), [])
+
+    def test_shutdown_recovers_the_son_from_a_head_process_record_when_status_is_corrupt(self) -> None:
+        self.seed("starting")
+        bad = self.status_file()
+        with (patch("portable.process_start_id", return_value="original-process"), patch("portable.group_of", return_value=1234)):
+            start_record(bad, bad.parent, 1234)
+        bad.write_text("{", encoding="utf-8")
+        signals: list[tuple[int, int]] = []
+        with (patch("portable.process_start_id", return_value="original-process"), patch("portable.group_of", return_value=1234),
+              patch("portable.own_group", return_value=4321),
+              patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid == 1234 and not signals)):
+            result = shutdown(self.runs, STAMP, self.repo, signaller=lambda pid, sig: signals.append((pid, sig)))
+        self.assertEqual(result["lanes"][0]["stopped"], [1234])
+        self.assertEqual(signals, [(1234, signal.SIGTERM)])
+        self.assertEqual(bad.read_text(encoding="utf-8"), "{")
+
+    def test_shutdown_refuses_a_recycled_son_pid_and_a_lane_supplied_pid(self) -> None:
+        self.seed("starting")
+        bad = self.status_file()
+        with (patch("portable.process_start_id", return_value="original-process"), patch("portable.group_of", return_value=1234)):
+            start_record(bad, bad.parent, 1234)
+        bad.write_text("{", encoding="utf-8")
+        self.seed("starting", lane="b")
+        self.status_file("b").with_name("son.json").write_text('{"pid": 3456, "pgid": 3456}', encoding="utf-8")
+        with (patch("portable.process_start_id", return_value="recycled-process"),
+              patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid in (1234, 3456)),
+              patch("lanes.shutdown.signal_group") as signaller):
+            result = shutdown(self.runs, STAMP, self.repo, signaller=signaller, grace_s=0)
+        self.assertEqual([row["stopped"] for row in result["lanes"]], [[], []])
+        signaller.assert_not_called()
 
     def test_a_son_that_ignores_sigterm_is_killed_after_the_grace_period(self) -> None:
         proc = self.start(SLEEP_IGNORING_TERM)
