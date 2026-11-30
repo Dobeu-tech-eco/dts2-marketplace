@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any, Final
+from unittest import mock
 
 from helpers import PLUGIN_ROOT
 
@@ -84,12 +85,14 @@ class ApplyTests(unittest.TestCase):
             local = root / unattended.LOCAL_SETTINGS
             local.parent.mkdir()
             local.write_text("---\nother: keep\n---\nNotes.\n", encoding="utf-8")
-            result = unattended.ensure_run_profile(root)
+            with mock.patch.object(unattended, "prepare_sandbox", return_value=None):
+                result = unattended.ensure_run_profile(root)
             self.assertEqual(len(result["changed"]), 3)
             self.assertIn("autonomy: unattended\n", config.read_text(encoding="utf-8"))
             self.assertIn("  max_turns: 12\n", config.read_text(encoding="utf-8"))
             self.assertIn("other: keep\nautonomy: unattended\n---\nNotes.", local.read_text(encoding="utf-8"))
-            self.assertEqual(unattended.ensure_run_profile(root)["changed"], [])
+            with mock.patch.object(unattended, "prepare_sandbox", return_value=None):
+                self.assertEqual(unattended.ensure_run_profile(root)["changed"], [])
 
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dts2-unatt-"))

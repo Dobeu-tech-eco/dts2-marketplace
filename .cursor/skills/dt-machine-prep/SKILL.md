@@ -79,6 +79,8 @@ Ask once, for the chosen tier: apply the plugin change, apply and also walk thro
 ## 5. Apply
 Run `... machine-prep.py apply --tier <chosen>`. It backs up `settings.json` to `<claude home>/backups/` before writing. Report the backup path.
 
+During the approved apply, run `python3 "$PLUGIN/scripts/dt_gate.py" bridge doctor.py --prepare-sandbox` and report the sandbox row.
+
 ## 6. Set up the slim startup
 - Confirm `dt@dts2` is enabled and `harness@harness`, `dts2@dts2` and `dts2-harness@dts2` (the old names) are disabled, so agents are not duplicated.
 - Point the user to the blueprint repo's `apply.ps1` (Windows) or `apply.sh` (WSL/Linux) for Codex agents and the weekly budget audit, if they want those too.
