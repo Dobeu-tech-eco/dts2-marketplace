@@ -19,6 +19,19 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.10.8]
+
+_Released 2026-12-02_
+
+### Added
+
+- `/dt:run` phase 1 adds optional design references for UI work when a Mobbin connector is available: project collections first, at most 2 searches and 3 references, each with its URL and what to borrow. The lead reads them from its brief and puts them in a `## Design references` plan section.
+- `/dt:find-skills` recommends the Mobbin connector (priority 3, needs a paid Mobbin plan) for frontend repos that don't have it.
+
+### Fixed
+
+- `run/SKILL.md` said fix rounds cap at 3; it now matches the 5-round ladder in `phase-4-ship.md`.
+
 ## [5.10.7]
 
 _Released 2026-11-30_
