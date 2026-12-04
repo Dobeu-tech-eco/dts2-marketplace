@@ -91,10 +91,18 @@ class SatisfiedRepoTests(ScanCase):
         for ident in ("add-ci", "ci-run-tests", "add-agent-docs", "add-recommended-hooks", "mcp-playwright"):
             self.assertNotIn(ident, found)
         self.assertIn("mcp-github", found)
+        mobbin = next(item for item in data["recommendations"] if item["id"] == "mcp-mobbin")
+        self.assertEqual(mobbin["priority"], 3)
         self.assertTrue(data["facts"]["has_frontend"])
         self.assertTrue(data["facts"]["has_ci"])
         self.assertEqual(data["inventory"]["hooks"]["project"], 1)
         self.assertEqual(data["inventory"]["mcp_servers"], ["playwright"])
+
+    def test_mobbin_dropped_when_connected(self) -> None:
+        write(self.repo / "package.json", json.dumps({"dependencies": {"react": "18"}}))
+        write(self.repo / ".mcp.json", json.dumps({"mcpServers": {"mobbin": {}}}))
+        found = {item["id"] for item in self.scan()["recommendations"]}
+        self.assertNotIn("mcp-mobbin", found)
 
 
 class SettingsTests(ScanCase):

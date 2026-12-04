@@ -85,6 +85,6 @@ The pre-check has two speeds, and it picks for itself (`skills.freshness` says w
 - Never idle while a ready, non-conflicting section exists; never dispatch two builders onto overlapping files to avoid idling.
 - Never write `do_not_touch` paths. Never push, deploy, or merge to main.
 - Never ask for, print, or log a secret's value.
-- Fix rounds cap at 3; escalations go to `.harness/state.md`.
+- Fix rounds cap at 5 (see phase-4-ship.md); escalations go to `.harness/state.md`.
 - Every dispatch names a model and an effort (Rule 9.2). A builder never runs a frontier model.
 - Rulings go to state.md as `Ruling: <what> — <why> — <cost if wrong>`.
