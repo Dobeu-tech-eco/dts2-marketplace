@@ -250,6 +250,45 @@ class SandboxRelaxTests(unittest.TestCase):
         self.assertEqual(self.saved()["sandbox"], unattended.RELAXED_SANDBOX, "no record, so the block is the user's")
 
 
+    def apply_scope(self, scope: str, *, fail: bool) -> dict[str, Any]:
+        return unattended.apply(scope, self.root, self.root / "h", False, sandbox_fallback=PROBE_FAILURE if fail else None, sandbox_probed=not fail)
+
+    def test_each_settings_file_keeps_its_own_fallback_record(self) -> None:
+        project = unattended.settings_path("project", self.root, self.root / "h")
+        local = unattended.settings_path("local", self.root, self.root / "h")
+        self.apply_scope("project", fail=True)
+        self.apply_scope("local", fail=True)
+        record = json.loads(self.record.read_text(encoding="utf-8"))
+        self.assertEqual(set(record["targets"]), {str(project), str(local)})
+        self.assertIs(record["unsandboxed"], True)
+        self.apply_scope("local", fail=False)
+        self.assertEqual(json.loads(local.read_text(encoding="utf-8"))["sandbox"], template()["sandbox"])
+        self.assertEqual(json.loads(project.read_text(encoding="utf-8"))["sandbox"], unattended.RELAXED_SANDBOX)
+        self.assertEqual(set(json.loads(self.record.read_text(encoding="utf-8"))["targets"]), {str(project)})
+        self.apply_scope("project", fail=False)
+        self.assertEqual(json.loads(project.read_text(encoding="utf-8"))["sandbox"], template()["sandbox"])
+        self.assertFalse(self.record.exists())
+
+    def test_old_single_record_file_is_read_as_one_target(self) -> None:
+        self.apply_scope("local", fail=True)
+        self.record.write_text(json.dumps({"at": "x", "reason": "r", "settings": str(self.settings), "sandbox": unattended.RELAXED_SANDBOX,
+                                           "unsandboxed": True, "message": "m"}), encoding="utf-8")
+        self.apply_scope("local", fail=False)
+        self.assertEqual(self.saved()["sandbox"], template()["sandbox"])
+        self.assertFalse(self.record.exists())
+
+    def test_relaxed_block_with_extra_keys_is_restored_and_keeps_them(self) -> None:
+        self.settings.parent.mkdir(parents=True)
+        extra = {"network": {"allowedDomains": ["x.test"]}, "filesystem": {"denyRead": ["~/.ssh"]}}
+        self.settings.write_text(json.dumps({"sandbox": {"enabled": False, **extra}}), encoding="utf-8")
+        self.apply_scope("local", fail=True)
+        relaxed = self.saved()["sandbox"]
+        self.assertEqual(relaxed, {**unattended.RELAXED_SANDBOX, **extra})
+        self.apply_scope("local", fail=False)
+        self.assertEqual(self.saved()["sandbox"], {**template()["sandbox"], **extra})
+        self.assertFalse(self.record.exists())
+
+
 class PermissionDeniedTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()

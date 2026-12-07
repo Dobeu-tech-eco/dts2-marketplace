@@ -132,26 +132,58 @@ def diff(scope: str, cwd: Path, home: Path) -> dict[str, Any]:
     return {"settings": str(target), **changes, "changed": bool(changes["added"])}
 
 
+def is_relaxed(block: dict[str, Any]) -> bool:
+    return block.get("failIfUnavailable") is False and block.get("allowUnsandboxedCommands") is True
+
+
 def relaxed_warning(reason: str) -> str:
     return f"Bash commands will run UNSANDBOXED on this machine: the OS sandbox could not start ({reason})"
 
 
+def read_fallback_targets(record: Path) -> dict[str, Any]:
+    """The per-settings-file entries of the fallback record. An old single-record file (top-level `settings`) reads as one target."""
+    try:
+        written: Any = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(written, dict):
+        return {}
+    targets: Any = written.get("targets")
+    if isinstance(targets, dict):
+        return {key: value for key, value in targets.items() if isinstance(value, dict)}
+    legacy: Any = written.get("settings")
+    return {legacy: {key: value for key, value in written.items() if key != "settings"}} if isinstance(legacy, str) else {}
+
+
+def write_fallback_targets(record: Path, targets: dict[str, Any], latest: dict[str, Any] | None = None) -> None:
+    """Write the record, or delete it when no target remains. The loud top-level fields mirror the latest relax."""
+    if not targets:
+        record.unlink(missing_ok=True)
+        return
+    loud: dict[str, Any] = latest if latest is not None else list(targets.values())[-1]
+    payload: dict[str, Any] = {**loud, "unsandboxed": True, "targets": targets}
+    atomic_write(record, json.dumps(payload, indent=JSON_INDENT, ensure_ascii=False) + "\n")
+
+
 def write_fallback_record(cwd: Path, reason: str, settings: Path, block: dict[str, Any]) -> Path:
     record: Path = cwd / SANDBOX_FALLBACK_REL
-    payload: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reason": reason, "settings": str(settings),
-                               "sandbox": block, "unsandboxed": True, "message": relaxed_warning(reason)}
-    atomic_write(record, json.dumps(payload, indent=JSON_INDENT, ensure_ascii=False) + "\n")
+    entry: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reason": reason, "sandbox": block,
+                             "unsandboxed": True, "message": relaxed_warning(reason)}
+    write_fallback_targets(record, {**read_fallback_targets(record), str(settings): entry}, entry)
     return record
 
 
 def restorable_record(cwd: Path, target: Path) -> Path | None:
-    """The fallback record for this settings file: proof that a relaxed block there is ours, not the person's."""
+    """The fallback record when it holds an entry for this settings file: proof that a relaxed block there is ours, not the person's."""
     record: Path = cwd / SANDBOX_FALLBACK_REL
-    try:
-        written: Any = json.loads(record.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return record if isinstance(written, dict) and written.get("settings") == str(target) else None
+    return record if str(target) in read_fallback_targets(record) else None
+
+
+def clear_fallback_target(record: Path, target: Path) -> None:
+    """Drop this settings file's entry; the file goes only when no other target remains."""
+    targets: dict[str, Any] = read_fallback_targets(record)
+    targets.pop(str(target), None)
+    write_fallback_targets(record, targets)
 
 
 def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback: str | None = None,
@@ -172,10 +204,10 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
         block: dict[str, Any] = {**(existing if isinstance(existing, dict) else {}), **RELAXED_SANDBOX}
         merged["sandbox"] = block
         relaxed = {"reason": sandbox_fallback, "sandbox": block, "warning": relaxed_warning(sandbox_fallback), "record": None}
-    elif sandbox_probed and merged.get("sandbox") == RELAXED_SANDBOX:
+    elif sandbox_probed and isinstance(merged.get("sandbox"), dict) and is_relaxed(merged["sandbox"]):
         restore = restorable_record(cwd, target)
         if restore is not None:
-            merged["sandbox"] = copy.deepcopy(strict)
+            merged["sandbox"] = {**merged["sandbox"], **{key: copy.deepcopy(strict[key]) for key in RELAXED_SANDBOX}}
     changed = merged != current
     backup: Path | None = backup_path(target) if changed and target.exists() else None
     if not dry_run:
@@ -186,7 +218,7 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
         if relaxed is not None:
             relaxed["record"] = str(write_fallback_record(cwd, sandbox_fallback or "", target, relaxed["sandbox"]))
         elif restore is not None:
-            restore.unlink(missing_ok=True)
+            clear_fallback_target(restore, target)
     return {"settings": str(target), **changes, "changed": changed, "dry_run": dry_run, "sandbox_fallback": sandbox_fallback,
             "sandbox_relaxed": relaxed, "backup": str(backup) if backup else None,
             "next": f"set `{AUTONOMY_KEY}: {AUTONOMY_UNATTENDED}` in {LOCAL_SETTINGS} so the PermissionDenied hook parks the lane"}
