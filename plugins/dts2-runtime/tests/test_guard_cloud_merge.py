@@ -1,0 +1,172 @@
+"""Cloud threads (CLAUDE_CODE_REMOTE=true) merge their own PRs through the REST API: `gh pr view` (GraphQL) is refused there, and
+no lane ever writes a merge-go.md. The guard lets such a merge into a protected base pass when the PR is named by number, the
+command pins the live head, every required check is green and nothing is auto-armed or deleted. No network: gh is a fake
+script behind DTS2_GH_BIN."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Final
+from unittest import mock
+
+PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+import guard  # noqa: E402
+
+SHA: Final[str] = "a" * 40
+OTHER_SHA: Final[str] = "b" * 40
+FAKE_GH: Final[str] = '''#!/usr/bin/env python3
+import json, os, sys
+args = sys.argv[1:]
+cfg = json.load(open(os.environ["FAKE_GH_CONFIG"]))
+if args[:2] == ["pr", "view"]:
+    out = None
+elif args[:1] == ["api"] and args[1].startswith("repos/o/r/pulls/"):
+    out = cfg.get("pull")
+elif args[:1] == ["api"] and "/check-runs" in args[1]:
+    out = cfg.get("check_runs")
+elif args[:1] == ["api"] and args[1].endswith("/status"):
+    out = cfg.get("status")
+elif args[:1] == ["api"] and "/rules/branches/" in args[1]:
+    out = cfg.get("rules")
+else:
+    out = None
+if out is None:
+    sys.exit(1)
+print(json.dumps(out))
+'''
+RULES: Final[list[dict[str, Any]]] = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+    {"context": "test (3.12)"}, {"context": "lint"}]}}]
+GREEN: Final[dict[str, Any]] = {"check_runs": [{"name": "test (3.12)", "conclusion": "success"}, {"name": "lint", "conclusion": "success"}]}
+NO_STATUS: Final[dict[str, Any]] = {"statuses": []}
+CLOUD: Final[dict[str, str]] = {"CLAUDE_CODE_REMOTE": "true"}
+REST_MERGE: Final[str] = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge -f sha="
+
+
+class CloudMergeTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.repo: Path = Path(tempfile.mkdtemp(prefix="dts2-cloudmerge-")).resolve()
+        self.addCleanup(shutil.rmtree, self.repo, True)
+        subprocess.run(["git", "init", "-q", "-b", "feat", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
+        self.gh: Path = self.repo / "fake_gh.py"
+        self.gh.write_text(FAKE_GH, encoding="utf-8")
+        self.config: Path = self.repo / "fake_gh.json"
+        self.set_gh()
+
+    def set_gh(self, **config: Any) -> None:
+        base: dict[str, Any] = {"pull": {"base": {"ref": "main"}, "head": {"sha": SHA}}, "rules": RULES,
+                                "check_runs": GREEN, "status": NO_STATUS}
+        self.config.write_text(json.dumps({**base, **config}), encoding="utf-8")
+
+    def decide(self, command: str, env: dict[str, str] | None = None) -> str | None:
+        merged = {"DTS2_GH_BIN": str(self.gh), "FAKE_GH_CONFIG": str(self.config), "CLAUDE_CODE_REMOTE": "", "DTS2_CLOUD_MERGE": "",
+                  **(CLOUD if env is None else env)}
+        with mock.patch.dict(os.environ, merged):
+            return guard.decide({"tool_name": "Bash", "tool_input": {"command": command}}, "merge", self.repo)
+
+    def test_rest_merge_pinned_and_green_is_allowed(self) -> None:
+        self.assertIsNone(self.decide(REST_MERGE + SHA))
+        self.assertIsNone(self.decide(f"gh api -X PUT repos/o/r/pulls/7/merge --raw-field sha={SHA}"))
+
+    def test_gh_pr_merge_pinned_and_green_is_allowed(self) -> None:
+        self.assertIsNone(self.decide(f"gh pr merge 7 --squash --match-head-commit {SHA}"))
+        self.assertIsNone(self.decide(f"gh pr merge 7 --merge --match-head-commit={SHA}"))
+        self.assertIsNone(self.decide(f"gh pr merge https://github.com/o/r/pull/7 --merge --match-head-commit {SHA}"))
+        self.assertIsNone(self.decide(f"gh -R o/r pr merge 7 --merge --match-head-commit {SHA}"))
+
+    def test_not_cloud_is_still_denied(self) -> None:
+        for command in (REST_MERGE + SHA, f"gh pr merge 7 --squash --match-head-commit {SHA}"):
+            self.assertIn("no merge-go.md", str(self.decide(command, {})))
+
+    def test_cloud_path_can_be_switched_off(self) -> None:
+        for off in ("0", "false"):
+            self.assertIn("no merge-go.md", str(self.decide(REST_MERGE + SHA, {**CLOUD, "DTS2_CLOUD_MERGE": off})))
+
+    def test_missing_or_wrong_pin_is_denied(self) -> None:
+        self.assertIn("pin the PR head", str(self.decide("gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge")))
+        self.assertIn("pin the PR head", str(self.decide("gh pr merge 7 --squash")))
+        self.assertIn("pin the PR head", str(self.decide("gh pr merge 7 --match-head-commit abc1234")))
+        self.assertIn("not the PR head", str(self.decide(REST_MERGE + OTHER_SHA)))
+        self.assertIn("not the PR head", str(self.decide(f"gh pr merge 7 --match-head-commit {OTHER_SHA}")))
+
+    def test_required_checks_must_all_be_green(self) -> None:
+        cases: dict[str, dict[str, Any]] = {
+            "failing": {"check_runs": {"check_runs": [{"name": "test (3.12)", "conclusion": "failure"}, {"name": "lint", "conclusion": "success"}]}},
+            "pending": {"check_runs": {"check_runs": [{"name": "test (3.12)", "conclusion": "success"}, {"name": "lint", "conclusion": None}]}},
+            "missing": {"check_runs": {"check_runs": [{"name": "test (3.12)", "conclusion": "success"}]}},
+        }
+        for label, config in cases.items():
+            self.set_gh(**config)
+            with self.subTest(label):
+                self.assertIn("not green", str(self.decide(REST_MERGE + SHA)))
+                self.assertIn("not green", str(self.decide(f"gh pr merge 7 --match-head-commit {SHA}")))
+
+    def test_no_required_checks_is_denied(self) -> None:
+        self.set_gh(rules=[])
+        self.assertIn("no required status checks", str(self.decide(REST_MERGE + SHA)))
+
+    def test_auto_admin_and_delete_branch_are_denied(self) -> None:
+        pin = f"--match-head-commit {SHA}"
+        for flag, word in (("--auto", "auto-merge"), ("--auto=true", "auto-merge"), ("--admin", "--admin"),
+                           ("--delete-branch", "--delete-branch"), ("-d", "--delete-branch"), ("-sd", "--delete-branch")):
+            with self.subTest(flag):
+                self.assertIn(word, str(self.decide(f"gh pr merge 7 {flag} {pin}")))
+
+    def test_branch_selector_is_denied(self) -> None:
+        self.assertIsNotNone(self.decide(f"gh pr merge feat --match-head-commit {SHA}"))
+        self.assertIsNotNone(self.decide(f"gh pr merge --match-head-commit {SHA}"))
+        self.assertIn("by number or URL", str(guard.cloud_merge_refusal("feat", "", self.repo, "main", SHA, SHA, [], False)))
+
+    def test_ref_deletion_is_denied_in_cloud(self) -> None:
+        self.assertIn("never deletes a ref", str(self.decide("gh api -X DELETE repos/o/r/git/refs/heads/feat")))
+        self.assertIn("never deletes a ref", str(self.decide("gh api --method DELETE repos/o/r/git/refs/tags/v1")))
+        self.assertIsNotNone(self.decide("git push origin :feat"))
+        self.assertIsNotNone(self.decide("git push --delete origin feat"))
+
+    def test_force_push_and_direct_protected_push_stay_refused(self) -> None:
+        self.assertIn("force-push", str(self.decide("git push --force origin feat")))
+        self.assertIsNotNone(self.decide("git push origin HEAD:main"))
+
+    def test_unprotected_base_is_allowed_as_before(self) -> None:
+        self.set_gh(pull={"base": {"ref": "feat-x"}, "head": {"sha": SHA}}, rules=[])
+        self.assertIsNone(self.decide("gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge"))
+        self.assertIsNone(self.decide("gh pr merge 7 --squash", {}))
+
+    def test_rest_facts_fail_closed(self) -> None:
+        self.set_gh(pull=None)
+        self.assertIn("cannot tell which branch", str(self.decide(REST_MERGE + SHA)))
+        self.set_gh(pull={"base": {}, "head": {}})
+        self.assertIn("cannot tell which branch", str(self.decide(REST_MERGE + SHA)))
+        self.assertIn("cannot tell which branch", str(self.decide("gh pr merge feat --squash")))
+
+    def test_slug_of_url_styles(self) -> None:
+        for url in ("https://github.com/o/r", "https://github.com/o/r.git", "git@github.com:o/r.git", "git@github.com:o/r",
+                    "http://local-proxy:8080/git/o/r", "http://local-proxy:8080/git/o/r.git", "ssh://git@github.com/o/r.git"):
+            with self.subTest(url):
+                self.assertEqual(guard.slug_of_url(url), "o/r")
+        for bad in ("", "https://github.com/", "https://github.com/o/r r", "o"):
+            with self.subTest(bad):
+                self.assertIsNone(guard.slug_of_url(bad))
+
+    def test_pr_facts_reads_rest_with_each_repo_source(self) -> None:
+        env = {"DTS2_GH_BIN": str(self.gh), "FAKE_GH_CONFIG": str(self.config)}
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(guard.pr_facts("7", self.repo), ("main", SHA))
+            self.assertEqual(guard.pr_facts("7", self.repo, "o/r"), ("main", SHA))
+            self.assertEqual(guard.pr_facts("https://github.com/o/r/pull/7", self.repo), ("main", SHA))
+            self.assertEqual(guard.pr_facts("7", self.repo, "o/r;rm"), (None, None))
+            self.assertEqual(guard.pr_facts("feat", self.repo), (None, None))
+        subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin", "http://127.0.0.1:1/git/o/r"], check=True)
+        with mock.patch.dict(os.environ, env):
+            self.assertEqual(guard.pr_facts("7", self.repo), ("main", SHA))
+
+
+if __name__ == "__main__":
+    unittest.main()

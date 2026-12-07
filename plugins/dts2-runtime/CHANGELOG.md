@@ -7,6 +7,19 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.10.9]
+
+_Released 2026-12-07_
+
+### Changed
+
+- A cloud thread (Claude Code on the web) can now merge its own pull request into a protected branch without a lanes `merge-go.md`, which a cloud thread never has. The merge guard lets it through only when the PR is named by number or URL, the command pins the live head (`--match-head-commit <sha>`, or `-f sha=<sha>` on `gh api .../pulls/<n>/merge`), every required status check of the base is green on that head, and the command uses no `--auto`, `--admin` or `--delete-branch`. Anywhere else the merge-go rule is unchanged. Set `DTS2_CLOUD_MERGE=0` to turn the cloud path off.
+- A cloud thread can no longer delete a branch or tag through `gh api` (`DELETE .../git/refs/...`). Force-push and a direct push to a protected branch stay refused everywhere.
+
+### Fixed
+
+- The merge guard no longer refuses every merge in a cloud thread with "cannot tell which branch this PR merges into". When `gh pr view` fails (GraphQL is blocked there), it reads the base branch and head commit of a PR named by number or URL from the REST API, taking the repository from `-R`, the PR URL or the `origin` remote (https, ssh and proxy-style URLs). If it still cannot tell, it keeps refusing.
+
 ## [5.10.8]
 
 _Released 2026-12-02_
