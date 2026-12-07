@@ -9,7 +9,9 @@ protected branch is refused unless a lane's merge-go.md names the exact head and
 
 Green merge: a merge into a protected base may also pass without a merge-go, for any agent (local or remote), when the PR is
 named by number or URL, the command pins the live head (`--match-head-commit <sha>` or `-f sha=<sha>`), every required
-status check of the base is green on that head, and the command uses no `--auto`, `--admin` or `--delete-branch`. PR facts
+status check of the base is green on that head, the PR touches none of the policy's `auto_merge_never_paths` (workflows,
+policy.json, settings*.json, .env*, migrations; the list the policy gate's standing grant honours, for `gh pr merge` and REST
+merges alike), and the command uses no `--auto`, `--admin` or `--delete-branch`. PR facts
 fall back to the REST API (`gh api repos/<o>/<r>/pulls/<n>`) when `gh pr view` (GraphQL) is unavailable. No agent ever deletes
 a ref through `gh api` or `git push`, and a force-push stays refused. DTS2_GREEN_MERGE=0 turns the green-merge path off.
 
@@ -693,13 +695,25 @@ def slug_of_url(url: str) -> str | None:
 
 
 def repo_slug(selector: str, repo: str, cwd: Path) -> str | None:
-    """`owner/repo` of the PR: the explicit repo argument, else the one in a PR URL, else the `origin` remote."""
+    """`owner/repo` of the PR: the explicit repo argument, else the one in a PR URL, else the repo `gh repo set-default` chose
+    (git config `remote.<name>.gh-resolved`: `base` names that remote, or the value is the slug itself), else `origin`."""
     if repo:
         return repo if SLUG.match(repo) else None
     url = PR_URL_PARTS.match(selector)
     if url:
         return f"{url.group(1)}/{url.group(2)}"
-    remote: str | None = run([*binary("DTS2_GIT_BIN", "git"), "remote", "get-url", "origin"], cwd)
+    git: list[str] = binary("DTS2_GIT_BIN", "git")
+    resolved: str | None = run([*git, "config", "--get-regexp", r"^remote\..*\.gh-resolved$"], cwd)
+    for line in (resolved or "").splitlines():
+        key, _, value = line.strip().partition(" ")
+        name: str = key.removeprefix("remote.").removesuffix(".gh-resolved")
+        value = value.strip()
+        if value == "base" and name:
+            remote_url: str | None = run([*git, "remote", "get-url", name], cwd)
+            return slug_of_url(remote_url) if remote_url else None
+        if SLUG.match(value):
+            return value
+    remote: str | None = run([*git, "remote", "get-url", "origin"], cwd)
     return slug_of_url(remote) if remote else None
 
 
@@ -862,7 +876,32 @@ def green_merge_refusal(selector: str, repo: str, cwd: Path, base: str, sha: str
     if slug is None:
         return "cannot tell owner/repo for this PR; pass `-R owner/repo` or a PR URL"
     import policy_gate  # noqa: PLC0415 - policy_gate imports guard at module level
-    return policy_gate.required_checks_refusal(base, slug, sha.lower(), cwd)
+    refusal = policy_gate.required_checks_refusal(base, slug, sha.lower(), cwd)
+    if refusal is not None:
+        return refusal
+    pr_url = PR_URL_PARTS.match(selector)
+    number: str = pr_url.group(3) if pr_url else selector
+    return sensitive_paths_refusal(slug, number, cwd, policy_gate)
+
+
+def sensitive_paths_refusal(slug: str, number: str, cwd: Path, policy_gate: Any) -> str | None:
+    """Refusal when the PR touches an `auto_merge_never_paths` file (workflows, policy, settings, .env, migrations), the same
+    list the policy gate's standing grant honours; fails closed when the file list cannot be read or may be cut short."""
+    raw: str | None = run([*binary("DTS2_GH_BIN", "gh"), "api", f"repos/{slug}/pulls/{number}/files?per_page=100"], cwd)
+    try:
+        files: Any = json.loads(raw) if raw else None
+    except ValueError:
+        files = None
+    if not isinstance(files, list):
+        return "cannot read the files this PR changes, so the sensitive-path check fails closed; retry, or merge with a per-PR approval"
+    if len(files) >= 100:
+        return "the PR lists 100 or more files, so the sensitive-path check may be cut short; merge with a per-PR approval"
+    names: list[str] = [str(f["filename"]) for f in files if isinstance(f, dict) and f.get("filename")]
+    names += [str(f["previous_filename"]) for f in files if isinstance(f, dict) and f.get("previous_filename")]
+    hit: str | None = policy_gate.never_path_hit(policy_gate.load_policy(), names)
+    if hit is not None:
+        return f"the PR touches {hit}, a sensitive path (workflows, policy, settings, .env, migrations) that a green merge never covers; merge with a per-PR approval"
+    return None
 
 
 def api_fields(args: list[str]) -> dict[str, str]:

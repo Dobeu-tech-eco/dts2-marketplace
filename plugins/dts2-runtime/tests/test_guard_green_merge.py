@@ -27,6 +27,8 @@ args = sys.argv[1:]
 cfg = json.load(open(os.environ["FAKE_GH_CONFIG"]))
 if args[:2] == ["pr", "view"]:
     out = None
+elif args[:1] == ["api"] and args[1].startswith("repos/o/r/pulls/") and "/files" in args[1]:
+    out = cfg.get("files")
 elif args[:1] == ["api"] and args[1].startswith("repos/o/r/pulls/"):
     out = cfg.get("pull")
 elif args[:1] == ["api"] and "/check-runs" in args[1]:
@@ -61,7 +63,7 @@ class GreenMergeTests(unittest.TestCase):
 
     def set_gh(self, **config: Any) -> None:
         base: dict[str, Any] = {"pull": {"base": {"ref": "main"}, "head": {"sha": SHA}}, "rules": RULES,
-                                "check_runs": GREEN, "status": NO_STATUS}
+                                "check_runs": GREEN, "status": NO_STATUS, "files": [{"filename": "src/app.py"}]}
         self.config.write_text(json.dumps({**base, **config}), encoding="utf-8")
 
     def decide(self, command: str, env: dict[str, str] | None = None) -> str | None:
@@ -172,6 +174,51 @@ class GreenMergeTests(unittest.TestCase):
         subprocess.run(["git", "-C", str(self.repo), "remote", "set-url", "origin", "http://127.0.0.1:1/git/o/r"], check=True)
         with mock.patch.dict(os.environ, env):
             self.assertEqual(guard.pr_facts("7", self.repo), ("main", SHA))
+
+    def test_sensitive_paths_are_denied_on_both_routes(self) -> None:
+        commands = (REST_MERGE + SHA, f"gh pr merge 7 --squash --match-head-commit {SHA}")
+        for path in (".github/workflows/test.yml", "plugins/x/templates/policy.json", ".env.production", "db/migrations/001.sql"):
+            self.set_gh(files=[{"filename": "src/app.py"}, {"filename": path}])
+            for command in commands:
+                with self.subTest(path=path, command=command):
+                    self.assertIn("sensitive path", str(self.decide(command)))
+        self.set_gh(files=[{"filename": "src/app.py", "previous_filename": ".github/workflows/old.yml"}])
+        self.assertIn("sensitive path", str(self.decide(REST_MERGE + SHA)))
+
+    def test_ordinary_files_are_allowed(self) -> None:
+        self.set_gh(files=[{"filename": "src/app.py"}, {"filename": "docs/README.md"}])
+        for command in (REST_MERGE + SHA, f"gh pr merge 7 --squash --match-head-commit {SHA}"):
+            self.assertIsNone(self.decide(command))
+
+    def test_unreadable_or_possibly_truncated_file_list_is_denied(self) -> None:
+        self.set_gh(files=None)
+        self.assertIn("cannot read the files", str(self.decide(REST_MERGE + SHA)))
+        self.set_gh(files={"message": "nope"})
+        self.assertIn("cannot read the files", str(self.decide(f"gh pr merge 7 --match-head-commit {SHA}")))
+        self.set_gh(files=[{"filename": f"src/f{i}.py"} for i in range(100)])
+        self.assertIn("cut short", str(self.decide(REST_MERGE + SHA)))
+
+    def test_repo_slug_follows_gh_default_repo(self) -> None:
+        git = ["git", "-C", str(self.repo)]
+        subprocess.run([*git, "remote", "set-url", "origin", "https://github.com/fork/r.git"], check=True)
+        subprocess.run([*git, "remote", "add", "upstream", "https://github.com/base/r.git"], check=True)
+        self.assertEqual(guard.repo_slug("7", "", self.repo), "fork/r")
+        subprocess.run([*git, "config", "remote.upstream.gh-resolved", "base"], check=True)
+        self.assertEqual(guard.repo_slug("7", "", self.repo), "base/r")
+        subprocess.run([*git, "config", "remote.upstream.gh-resolved", "other/thing"], check=True)
+        self.assertEqual(guard.repo_slug("7", "", self.repo), "other/thing")
+        self.assertEqual(guard.repo_slug("7", "x/y", self.repo), "x/y")
+
+    def test_hook_denies_ref_delete_and_ignores_unrelated(self) -> None:
+        def hook(command: str) -> subprocess.CompletedProcess[str]:
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
+            return subprocess.run(["bash", str(PLUGIN_ROOT / "hooks" / "merge-guard.sh")], cwd=str(self.repo), input=payload,
+                                  capture_output=True, text=True, check=False,
+                                  env={**os.environ, "CLAUDE_PLUGIN_ROOT": str(PLUGIN_ROOT)})
+        denied = hook("gh api -X DELETE repos/o/r/git/refs/heads/feat")
+        self.assertIn('"permissionDecision": "deny"', denied.stdout)
+        self.assertIn("never deletes a ref", denied.stdout)
+        self.assertEqual(hook("ls").stdout, "")
 
 
 if __name__ == "__main__":
