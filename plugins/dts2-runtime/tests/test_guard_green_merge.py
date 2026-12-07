@@ -1,7 +1,7 @@
-"""Cloud threads (CLAUDE_CODE_REMOTE=true) merge their own PRs through the REST API: `gh pr view` (GraphQL) is refused there, and
-no lane ever writes a merge-go.md. The guard lets such a merge into a protected base pass when the PR is named by number, the
-command pins the live head, every required check is green and nothing is auto-armed or deleted. No network: gh is a fake
-script behind DTS2_GH_BIN."""
+"""Green merge: any agent (local, Claude cloud, Codex cloud, Copilot agent, Cursor agent) may merge its own PR into a protected
+base without a merge-go.md when the PR is named by number, the command pins the live head, every required check is green and
+nothing is auto-armed or deleted. The path keys on CI state, never on which agent runs. No network: gh is a fake script
+behind DTS2_GH_BIN."""
 from __future__ import annotations
 
 import json
@@ -45,13 +45,12 @@ RULES: Final[list[dict[str, Any]]] = [{"type": "required_status_checks", "parame
     {"context": "test (3.12)"}, {"context": "lint"}]}}]
 GREEN: Final[dict[str, Any]] = {"check_runs": [{"name": "test (3.12)", "conclusion": "success"}, {"name": "lint", "conclusion": "success"}]}
 NO_STATUS: Final[dict[str, Any]] = {"statuses": []}
-CLOUD: Final[dict[str, str]] = {"CLAUDE_CODE_REMOTE": "true"}
 REST_MERGE: Final[str] = "gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge -f sha="
 
 
-class CloudMergeTests(unittest.TestCase):
+class GreenMergeTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.repo: Path = Path(tempfile.mkdtemp(prefix="dts2-cloudmerge-")).resolve()
+        self.repo: Path = Path(tempfile.mkdtemp(prefix="dts2-greenmerge-")).resolve()
         self.addCleanup(shutil.rmtree, self.repo, True)
         subprocess.run(["git", "init", "-q", "-b", "feat", str(self.repo)], check=True)
         subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", "https://github.com/o/r.git"], check=True)
@@ -66,8 +65,8 @@ class CloudMergeTests(unittest.TestCase):
         self.config.write_text(json.dumps({**base, **config}), encoding="utf-8")
 
     def decide(self, command: str, env: dict[str, str] | None = None) -> str | None:
-        merged = {"DTS2_GH_BIN": str(self.gh), "FAKE_GH_CONFIG": str(self.config), "CLAUDE_CODE_REMOTE": "", "DTS2_CLOUD_MERGE": "",
-                  **(CLOUD if env is None else env)}
+        merged = {"DTS2_GH_BIN": str(self.gh), "FAKE_GH_CONFIG": str(self.config), "CLAUDE_CODE_REMOTE": "", "DTS2_GREEN_MERGE": "",
+                  **(env or {})}
         with mock.patch.dict(os.environ, merged):
             return guard.decide({"tool_name": "Bash", "tool_input": {"command": command}}, "merge", self.repo)
 
@@ -81,13 +80,18 @@ class CloudMergeTests(unittest.TestCase):
         self.assertIsNone(self.decide(f"gh pr merge https://github.com/o/r/pull/7 --merge --match-head-commit {SHA}"))
         self.assertIsNone(self.decide(f"gh -R o/r pr merge 7 --merge --match-head-commit {SHA}"))
 
-    def test_not_cloud_is_still_denied(self) -> None:
+    def test_no_agent_env_is_needed(self) -> None:
         for command in (REST_MERGE + SHA, f"gh pr merge 7 --squash --match-head-commit {SHA}"):
-            self.assertIn("no merge-go.md", str(self.decide(command, {})))
+            for env in ({}, {"CLAUDE_CODE_REMOTE": "true"}, {"CLAUDE_CODE_REMOTE": "false"}, {"CODEX_CLOUD": "1", "CURSOR_AGENT": "1"}):
+                with self.subTest(command=command, env=env):
+                    self.assertIsNone(self.decide(command, env))
 
-    def test_cloud_path_can_be_switched_off(self) -> None:
-        for off in ("0", "false"):
-            self.assertIn("no merge-go.md", str(self.decide(REST_MERGE + SHA, {**CLOUD, "DTS2_CLOUD_MERGE": off})))
+    def test_green_merge_can_be_switched_off(self) -> None:
+        for off in ("0", "false", "off", "OFF", "False"):
+            for env in ({}, {"CLAUDE_CODE_REMOTE": "true"}):
+                with self.subTest(off=off, env=env):
+                    self.assertIn("no merge-go.md", str(self.decide(REST_MERGE + SHA, {**env, "DTS2_GREEN_MERGE": off})))
+        self.assertIsNone(self.decide(REST_MERGE + SHA, {"DTS2_GREEN_MERGE": "1"}))
 
     def test_missing_or_wrong_pin_is_denied(self) -> None:
         self.assertIn("pin the PR head", str(self.decide("gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge")))
@@ -122,11 +126,13 @@ class CloudMergeTests(unittest.TestCase):
     def test_branch_selector_is_denied(self) -> None:
         self.assertIsNotNone(self.decide(f"gh pr merge feat --match-head-commit {SHA}"))
         self.assertIsNotNone(self.decide(f"gh pr merge --match-head-commit {SHA}"))
-        self.assertIn("by number or URL", str(guard.cloud_merge_refusal("feat", "", self.repo, "main", SHA, SHA, [], False)))
+        self.assertIn("by number or URL", str(guard.green_merge_refusal("feat", "", self.repo, "main", SHA, SHA, [], False)))
 
-    def test_ref_deletion_is_denied_in_cloud(self) -> None:
-        self.assertIn("never deletes a ref", str(self.decide("gh api -X DELETE repos/o/r/git/refs/heads/feat")))
-        self.assertIn("never deletes a ref", str(self.decide("gh api --method DELETE repos/o/r/git/refs/tags/v1")))
+    def test_ref_deletion_is_always_denied(self) -> None:
+        for env in ({}, {"CLAUDE_CODE_REMOTE": "true"}, {"DTS2_GREEN_MERGE": "0"}):
+            with self.subTest(env=env):
+                self.assertIn("never deletes a ref", str(self.decide("gh api -X DELETE repos/o/r/git/refs/heads/feat", env)))
+                self.assertIn("never deletes a ref", str(self.decide("gh api --method DELETE repos/o/r/git/refs/tags/v1", env)))
         self.assertIsNotNone(self.decide("git push origin :feat"))
         self.assertIsNotNone(self.decide("git push --delete origin feat"))
 
@@ -137,7 +143,7 @@ class CloudMergeTests(unittest.TestCase):
     def test_unprotected_base_is_allowed_as_before(self) -> None:
         self.set_gh(pull={"base": {"ref": "feat-x"}, "head": {"sha": SHA}}, rules=[])
         self.assertIsNone(self.decide("gh api -X PUT repos/o/r/pulls/7/merge -f merge_method=merge"))
-        self.assertIsNone(self.decide("gh pr merge 7 --squash", {}))
+        self.assertIsNone(self.decide("gh pr merge 7 --squash"))
 
     def test_rest_facts_fail_closed(self) -> None:
         self.set_gh(pull=None)

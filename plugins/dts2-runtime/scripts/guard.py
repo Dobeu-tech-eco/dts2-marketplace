@@ -7,12 +7,11 @@ and writes to `.claude/`, `.mcp.json` and `.git/hooks`.
 merge: the plugin-wide gate (Q-15, G-18): a force-push is always refused; `gh pr merge` into, and `git push` to, a
 protected branch is refused unless a lane's merge-go.md names the exact head and the base commit it was cleared against.
 
-Cloud threads (Claude Code on the web, CLAUDE_CODE_REMOTE=true) cannot read a PR through GraphQL and never hold a lanes
-merge-go.md, so a PR they open could not be merged. There a merge into a protected base may pass without a grant when it is
-pinned and the base's own CI is green: the PR is named by number or URL, the command pins the live head (`--match-head-commit
-<sha>` or `-f sha=<sha>`), every required status check of the base is green on that head, and the command uses no `--auto`,
-`--admin` or `--delete-branch`. PR facts then come from the REST API (`gh api repos/<o>/<r>/pulls/<n>`). A cloud thread also
-never deletes a ref through `gh api` or `git push`. DTS2_CLOUD_MERGE=0 turns the path off; a force-push stays refused everywhere.
+Green merge: a merge into a protected base may also pass without a merge-go, for any agent (local or remote), when the PR is
+named by number or URL, the command pins the live head (`--match-head-commit <sha>` or `-f sha=<sha>`), every required
+status check of the base is green on that head, and the command uses no `--auto`, `--admin` or `--delete-branch`. PR facts
+fall back to the REST API (`gh api repos/<o>/<r>/pulls/<n>`) when `gh pr view` (GraphQL) is unavailable. No agent ever deletes
+a ref through `gh api` or `git push`, and a force-push stays refused. DTS2_GREEN_MERGE=0 turns the green-merge path off.
 
 A denial is printed as the documented PreToolUse JSON and exits 0 (2 with --deny-exit-code 2, for Muse); anything the guard cannot parse is allowed through only
 when it is not a command the guard watches (fail closed for the watched commands)."""
@@ -676,11 +675,9 @@ def authorized(cwd: Path, head: str | None, branch: str) -> str | None:
     return f"no merge-go.md names head {head[:10]} for {branch}; the head grants it with lanes.py merge-go"
 
 
-def cloud_thread() -> bool:
-    """True in Claude Code on the web (CLAUDE_CODE_REMOTE=true) unless DTS2_CLOUD_MERGE is 0 / false."""
-    if os.environ.get("DTS2_CLOUD_MERGE", "").lower() in ("0", "false"):
-        return False
-    return os.environ.get("CLAUDE_CODE_REMOTE", "").lower() == "true"
+def green_merge_enabled() -> bool:
+    """True unless DTS2_GREEN_MERGE is 0 / false / off: the green-merge path does not depend on which agent runs."""
+    return os.environ.get("DTS2_GREEN_MERGE", "").strip().lower() not in ("0", "false", "off")
 
 
 def slug_of_url(url: str) -> str | None:
@@ -708,7 +705,7 @@ def repo_slug(selector: str, repo: str, cwd: Path) -> str | None:
 
 def rest_pr_facts(selector: str, cwd: Path, repo: str) -> tuple[str | None, str | None]:
     """(base branch, head sha) read through the REST API, for a PR named by number or URL; used when `gh pr view` (GraphQL)
-    is refused, as it is in a cloud thread."""
+    is unavailable or refused."""
     url = PR_URL_PARTS.match(selector)
     number: str = url.group(3) if url else selector
     slug: str | None = repo_slug(selector, repo, cwd) if PR_NUMBER.match(number) else None
@@ -816,21 +813,21 @@ def protected_branches(cwd: Path) -> set[str]:
 def gate_pr(selector: str, repo: str, cwd: Path, pin: str | None = None, flags: list[str] | None = None,
             via_api: bool = False) -> str | None:
     """None when the merge may pass. `pin` is the head sha the command pins and `flags` its own arguments; they matter only
-    to the cloud path (see the module docstring), which can pass a protected base the merge-go check refused."""
+    to the green-merge path (see the module docstring), which can pass a protected base the merge-go check refused."""
     base, sha = pr_facts(selector, cwd, repo)
     if base is None:
         return "cannot tell which branch this PR merges into; the merge gate fails closed"
     if base not in protected_branches(cwd):
         return None
     reason: str | None = authorized(cwd, sha, base)
-    if reason is None or not cloud_thread():
+    if reason is None or not green_merge_enabled():
         return reason
-    refusal: str | None = cloud_merge_refusal(selector, repo, cwd, base, sha, pin, flags or [], via_api)
-    return None if refusal is None else f"{reason}; cloud path: {refusal}"
+    refusal: str | None = green_merge_refusal(selector, repo, cwd, base, sha, pin, flags or [], via_api)
+    return None if refusal is None else f"{reason}; green-merge path: {refusal}"
 
 
-def cloud_flag_refusal(flags: list[str]) -> str | None:
-    """Refusal for the `gh pr merge` flags a cloud merge never uses: --auto, --admin, --delete-branch / -d."""
+def green_flag_refusal(flags: list[str]) -> str | None:
+    """Refusal for the `gh pr merge` flags a green merge never uses: --auto, --admin, --delete-branch / -d."""
     skip: bool = False
     for arg in flags:
         if skip:
@@ -838,22 +835,22 @@ def cloud_flag_refusal(flags: list[str]) -> str | None:
         elif arg in MERGE_VALUE_FLAGS:
             skip = True
         elif arg == "--auto" or arg.startswith("--auto="):
-            return "native auto-merge is never armed from a cloud thread; merge directly once the required checks are green"
+            return "native auto-merge is never armed; merge directly once the required checks are green"
         elif arg == "--admin" or arg.startswith("--admin="):
             return "--admin skips branch protection and is denied; wait for the required checks instead"
         elif arg.startswith("--delete-branch") or re.match(r"^-[A-Za-z]*d[A-Za-z]*$", arg):
-            return "--delete-branch / -d deletes a ref, which a cloud thread never does; drop it and run the command again"
+            return "--delete-branch / -d deletes a ref, which an agent never does; drop it and run the command again"
     return None
 
 
-def cloud_merge_refusal(selector: str, repo: str, cwd: Path, base: str, sha: str | None, pin: str | None,
+def green_merge_refusal(selector: str, repo: str, cwd: Path, base: str, sha: str | None, pin: str | None,
                         flags: list[str], via_api: bool) -> str | None:
-    """None when a cloud thread may merge this PR into the protected `base` without a merge-go: it names the PR by number or
+    """None when an agent may merge this PR into the protected `base` without a merge-go: it names the PR by number or
     URL, pins the live head, uses no --auto / --admin / --delete-branch, and every required check of the base is green on
     that head. Else the reason, which says what to do."""
     if not (PR_NUMBER.match(selector) or PR_URL_PARTS.match(selector)):
         return "name the PR by number or URL (`gh pr merge <n> --match-head-commit <sha>`), not by branch or the current branch"
-    refusal: str | None = None if via_api else cloud_flag_refusal(flags)
+    refusal: str | None = None if via_api else green_flag_refusal(flags)
     if refusal is not None:
         return refusal
     how: str = "`-f sha=<sha>` on the call" if via_api else "`--match-head-commit <sha>`"
@@ -950,8 +947,8 @@ def api_merge_denial(rest: list[str], cwd: Path) -> str | None:
         return gate_pr(found.group(1), f"{owner.group(1)}/{owner.group(2)}" if owner else "", cwd,
                        api_fields(args).get("sha"), args, True)
     if method:
-        if cloud_thread() and api_method(args) == "DELETE" and "/git/refs" in api_endpoint(args).lower():
-            return "a cloud thread never deletes a ref (a branch or tag) through gh api; leave the branch for the owner to delete"
+        if api_method(args) == "DELETE" and "/git/refs" in api_endpoint(args).lower():
+            return "an agent never deletes a ref (a branch or tag) through gh api; leave the branch for the owner to delete"
         if has_glob([api_endpoint(args).split("?", 1)[0]]):
             return "a glob or brace in a gh api endpoint hides the target; the merge gate fails closed"
         return api_write_denial(args, protected_branches(cwd))
