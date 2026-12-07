@@ -7,6 +7,14 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.10.10]
+
+_Released 2026-12-07_
+
+### Fixed
+- `doctor.py --prepare-sandbox` (and so `unattended.py apply --prepare-sandbox` and the run entry) now starts a real sandboxed process instead of only checking that `bwrap` and `socat` exist. On a confined Linux seat where the nested user namespace is blocked, the strict unattended profile used to make every Bash command fail.
+- When the probe fails, the unattended profile is written with `failIfUnavailable: false` and `allowUnsandboxedCommands: true` (over a strict block an earlier apply wrote), a loud `WARNING: OS SANDBOX RELAXED` banner is printed, and `.harness/sandbox-fallback.json` records why. The strict block returns the next time a probe passes.
+
 ## [5.10.9]
 
 _Released 2026-12-07_

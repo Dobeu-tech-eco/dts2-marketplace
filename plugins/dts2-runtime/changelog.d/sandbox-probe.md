@@ -1,0 +1,3 @@
+### Fixed
+- `doctor.py --prepare-sandbox` (and so `unattended.py apply --prepare-sandbox` and the run entry) now starts a real sandboxed process instead of only checking that `bwrap` and `socat` exist. On a confined Linux seat where the nested user namespace is blocked, the strict unattended profile used to make every Bash command fail.
+- When the probe fails, the unattended profile is written with `failIfUnavailable: false` and `allowUnsandboxedCommands: true` (over a strict block an earlier apply wrote), a loud `WARNING: OS SANDBOX RELAXED` banner is printed, and `.harness/sandbox-fallback.json` records why. The strict block returns the next time a probe passes.
