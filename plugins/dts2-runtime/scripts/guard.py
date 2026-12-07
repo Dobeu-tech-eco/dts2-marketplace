@@ -7,6 +7,14 @@ and writes to `.claude/`, `.mcp.json` and `.git/hooks`.
 merge: the plugin-wide gate (Q-15, G-18): a force-push is always refused; `gh pr merge` into, and `git push` to, a
 protected branch is refused unless a lane's merge-go.md names the exact head and the base commit it was cleared against.
 
+Green merge: a merge into a protected base may also pass without a merge-go, for any agent (local or remote), when the PR is
+named by number or URL, the command pins the live head (`--match-head-commit <sha>` or `-f sha=<sha>`), every required
+status check of the base is green on that head, the PR touches none of the policy's `auto_merge_never_paths` (workflows,
+policy.json, settings*.json, .env*, migrations; the list the policy gate's standing grant honours, for `gh pr merge` and REST
+merges alike), and the command uses no `--auto`, `--admin` or `--delete-branch`. PR facts
+fall back to the REST API (`gh api repos/<o>/<r>/pulls/<n>`) when `gh pr view` (GraphQL) is unavailable. No agent ever deletes
+a ref through `gh api` or `git push`, and a force-push stays refused. DTS2_GREEN_MERGE=0 turns the green-merge path off.
+
 A denial is printed as the documented PreToolUse JSON and exits 0 (2 with --deny-exit-code 2, for Muse); anything the guard cannot parse is allowed through only
 when it is not a command the guard watches (fail closed for the watched commands)."""
 from __future__ import annotations
@@ -19,6 +27,7 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Final
+from urllib.parse import urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from son_launch import SON_RUNS_DIR, merge_config  # noqa: E402
@@ -87,6 +96,10 @@ INTERPRETERS: Final[frozenset[str]] = frozenset({"python", "python3", "node", "r
 INLINE_CODE_FLAGS: Final[frozenset[str]] = frozenset({"-c", "-m", "-e", "--eval", "-E"})
 HARNESS_SCRIPTS: Final[Path] = Path(__file__).resolve().parent  # the installed plugin's own scripts/ (lives under ~/.claude/)
 SAFE_REF: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._/@-]+$")
+SLUG: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
+PR_NUMBER: Final[re.Pattern[str]] = re.compile(r"^\d+$")
+PR_URL_PARTS: Final[re.Pattern[str]] = re.compile(r"^https://[^/\s]+/([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/pull/(\d+)$")
+HEAD_SHA: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{40}$")
 
 
 def binary(name: str, default: str) -> list[str]:
@@ -431,7 +444,8 @@ def gh_words(words: list[str]) -> tuple[list[str], str]:
     return rest, repo
 
 
-def gh_api_denial(words: list[str]) -> str | None:
+def api_method(words: list[str]) -> str:
+    """The HTTP method a gh api call uses (a body field turns the default GET into POST)."""
     method: str = "GET"
     for i, word in enumerate(words):
         if word in GH_METHOD_FLAGS and i + 1 < len(words):
@@ -442,6 +456,11 @@ def gh_api_denial(words: list[str]) -> str | None:
             method = word[2:].upper()
         elif word in GH_BODY_FLAGS and method == "GET":
             method = "POST"
+    return method
+
+
+def gh_api_denial(words: list[str]) -> str | None:
+    method: str = api_method(words)
     return None if method == "GET" else f"gh api with method {method} is denied for a son"
 
 
@@ -658,6 +677,66 @@ def authorized(cwd: Path, head: str | None, branch: str) -> str | None:
     return f"no merge-go.md names head {head[:10]} for {branch}; the head grants it with lanes.py merge-go"
 
 
+def green_merge_enabled() -> bool:
+    """True unless DTS2_GREEN_MERGE is 0 / false / off: the green-merge path does not depend on which agent runs."""
+    return os.environ.get("DTS2_GREEN_MERGE", "").strip().lower() not in ("0", "false", "off")
+
+
+def slug_of_url(url: str) -> str | None:
+    """`owner/repo` from an https, ssh or scp-style remote URL (also a proxy path like http://host/git/o/r): the last two path
+    parts with `.git` stripped; None when they are not plain names."""
+    text: str = url.strip().rstrip("/")
+    path: str = urlparse(text).path if "://" in text else text.split(":", 1)[-1]
+    parts: list[str] = [p for p in path.split("/") if p]
+    if len(parts) < 2:
+        return None
+    slug: str = f"{parts[-2]}/{parts[-1].removesuffix('.git')}"
+    return slug if SLUG.match(slug) else None
+
+
+def repo_slug(selector: str, repo: str, cwd: Path) -> str | None:
+    """`owner/repo` of the PR: the explicit repo argument, else the one in a PR URL, else the repo `gh repo set-default` chose
+    (git config `remote.<name>.gh-resolved`: `base` names that remote, or the value is the slug itself), else `origin`."""
+    if repo:
+        return repo if SLUG.match(repo) else None
+    url = PR_URL_PARTS.match(selector)
+    if url:
+        return f"{url.group(1)}/{url.group(2)}"
+    git: list[str] = binary("DTS2_GIT_BIN", "git")
+    resolved: str | None = run([*git, "config", "--get-regexp", r"^remote\..*\.gh-resolved$"], cwd)
+    for line in (resolved or "").splitlines():
+        key, _, value = line.strip().partition(" ")
+        name: str = key.removeprefix("remote.").removesuffix(".gh-resolved")
+        value = value.strip()
+        if value == "base" and name:
+            remote_url: str | None = run([*git, "remote", "get-url", name], cwd)
+            return slug_of_url(remote_url) if remote_url else None
+        if SLUG.match(value):
+            return value
+    remote: str | None = run([*git, "remote", "get-url", "origin"], cwd)
+    return slug_of_url(remote) if remote else None
+
+
+def rest_pr_facts(selector: str, cwd: Path, repo: str) -> tuple[str | None, str | None]:
+    """(base branch, head sha) read through the REST API, for a PR named by number or URL; used when `gh pr view` (GraphQL)
+    is unavailable or refused."""
+    url = PR_URL_PARTS.match(selector)
+    number: str = url.group(3) if url else selector
+    slug: str | None = repo_slug(selector, repo, cwd) if PR_NUMBER.match(number) else None
+    if slug is None:
+        return None, None
+    raw: str | None = run([*binary("DTS2_GH_BIN", "gh"), "api", f"repos/{slug}/pulls/{number}"], cwd)
+    try:
+        data: Any = json.loads(raw) if raw else {}
+    except ValueError:
+        return None, None
+    base: Any = data.get("base") if isinstance(data, dict) else None
+    head: Any = data.get("head") if isinstance(data, dict) else None
+    ref: Any = base.get("ref") if isinstance(base, dict) else None
+    sha: Any = head.get("sha") if isinstance(head, dict) else None
+    return (ref if isinstance(ref, str) else None, sha if isinstance(sha, str) else None)
+
+
 def pr_facts(selector: str, cwd: Path, repo: str = "") -> tuple[str | None, str | None]:
     """(base branch, head sha) of the PR a `gh pr merge` names; (None, None) when gh cannot say."""
     cmd: list[str] = [*binary("DTS2_GH_BIN", "gh"), "pr", "view", *([selector] if selector else []),
@@ -670,7 +749,19 @@ def pr_facts(selector: str, cwd: Path, repo: str = "") -> tuple[str | None, str 
     if not isinstance(data, dict):
         return None, None
     base, head = data.get("baseRefName"), data.get("headRefOid")
+    if raw is None and selector:
+        return rest_pr_facts(selector, cwd, repo)
     return (base if isinstance(base, str) else None, head if isinstance(head, str) else None)
+
+
+def match_head_pin(args: list[str]) -> str | None:
+    """The value of `--match-head-commit` (spaced or `=`) among a `gh pr merge`'s arguments."""
+    for i, arg in enumerate(args):
+        if arg == "--match-head-commit" and i + 1 < len(args):
+            return args[i + 1]
+        if arg.startswith("--match-head-commit="):
+            return arg.split("=", 1)[1]
+    return None
 
 
 def merge_selector(args: list[str]) -> str | None:
@@ -733,13 +824,84 @@ def protected_branches(cwd: Path) -> set[str]:
     return found
 
 
-def gate_pr(selector: str, repo: str, cwd: Path) -> str | None:
+def gate_pr(selector: str, repo: str, cwd: Path, pin: str | None = None, flags: list[str] | None = None,
+            via_api: bool = False) -> str | None:
+    """None when the merge may pass. `pin` is the head sha the command pins and `flags` its own arguments; they matter only
+    to the green-merge path (see the module docstring), which can pass a protected base the merge-go check refused."""
     base, sha = pr_facts(selector, cwd, repo)
     if base is None:
         return "cannot tell which branch this PR merges into; the merge gate fails closed"
     if base not in protected_branches(cwd):
         return None
-    return authorized(cwd, sha, base)
+    reason: str | None = authorized(cwd, sha, base)
+    if reason is None or not green_merge_enabled():
+        return reason
+    refusal: str | None = green_merge_refusal(selector, repo, cwd, base, sha, pin, flags or [], via_api)
+    return None if refusal is None else f"{reason}; green-merge path: {refusal}"
+
+
+def green_flag_refusal(flags: list[str]) -> str | None:
+    """Refusal for the `gh pr merge` flags a green merge never uses: --auto, --admin, --delete-branch / -d."""
+    skip: bool = False
+    for arg in flags:
+        if skip:
+            skip = False
+        elif arg in MERGE_VALUE_FLAGS:
+            skip = True
+        elif arg == "--auto" or arg.startswith("--auto="):
+            return "native auto-merge is never armed; merge directly once the required checks are green"
+        elif arg == "--admin" or arg.startswith("--admin="):
+            return "--admin skips branch protection and is denied; wait for the required checks instead"
+        elif arg.startswith("--delete-branch") or re.match(r"^-[A-Za-z]*d[A-Za-z]*$", arg):
+            return "--delete-branch / -d deletes a ref, which an agent never does; drop it and run the command again"
+    return None
+
+
+def green_merge_refusal(selector: str, repo: str, cwd: Path, base: str, sha: str | None, pin: str | None,
+                        flags: list[str], via_api: bool) -> str | None:
+    """None when an agent may merge this PR into the protected `base` without a merge-go: it names the PR by number or
+    URL, pins the live head, uses no --auto / --admin / --delete-branch, and every required check of the base is green on
+    that head. Else the reason, which says what to do."""
+    if not (PR_NUMBER.match(selector) or PR_URL_PARTS.match(selector)):
+        return "name the PR by number or URL (`gh pr merge <n> --match-head-commit <sha>`), not by branch or the current branch"
+    refusal: str | None = None if via_api else green_flag_refusal(flags)
+    if refusal is not None:
+        return refusal
+    how: str = "`-f sha=<sha>` on the call" if via_api else "`--match-head-commit <sha>`"
+    if not pin or not HEAD_SHA.match(pin.lower()):
+        return f"pin the PR head with {how} (the full 40-character sha) so a later push cannot ride along"
+    if not sha or pin.lower() != sha.lower():
+        return f"the pinned sha {pin[:10]} is not the PR head {(sha or 'unknown')[:10]}; fetch the PR, wait for its checks, and pin the live head"
+    slug: str | None = repo_slug(selector, repo, cwd)
+    if slug is None:
+        return "cannot tell owner/repo for this PR; pass `-R owner/repo` or a PR URL"
+    import policy_gate  # noqa: PLC0415 - policy_gate imports guard at module level
+    refusal = policy_gate.required_checks_refusal(base, slug, sha.lower(), cwd)
+    if refusal is not None:
+        return refusal
+    pr_url = PR_URL_PARTS.match(selector)
+    number: str = pr_url.group(3) if pr_url else selector
+    return sensitive_paths_refusal(slug, number, cwd, policy_gate)
+
+
+def sensitive_paths_refusal(slug: str, number: str, cwd: Path, policy_gate: Any) -> str | None:
+    """Refusal when the PR touches an `auto_merge_never_paths` file (workflows, policy, settings, .env, migrations), the same
+    list the policy gate's standing grant honours; fails closed when the file list cannot be read or may be cut short."""
+    raw: str | None = run([*binary("DTS2_GH_BIN", "gh"), "api", f"repos/{slug}/pulls/{number}/files?per_page=100"], cwd)
+    try:
+        files: Any = json.loads(raw) if raw else None
+    except ValueError:
+        files = None
+    if not isinstance(files, list):
+        return "cannot read the files this PR changes, so the sensitive-path check fails closed; retry, or merge with a per-PR approval"
+    if len(files) >= 100:
+        return "the PR lists 100 or more files, so the sensitive-path check may be cut short; merge with a per-PR approval"
+    names: list[str] = [str(f["filename"]) for f in files if isinstance(f, dict) and f.get("filename")]
+    names += [str(f["previous_filename"]) for f in files if isinstance(f, dict) and f.get("previous_filename")]
+    hit: str | None = policy_gate.never_path_hit(policy_gate.load_policy(), names)
+    if hit is not None:
+        return f"the PR touches {hit}, a sensitive path (workflows, policy, settings, .env, migrations) that a green merge never covers; merge with a per-PR approval"
+    return None
 
 
 def api_fields(args: list[str]) -> dict[str, str]:
@@ -821,8 +983,11 @@ def api_merge_denial(rest: list[str], cwd: Path) -> str | None:
     found = API_MERGE_PATH.search(endpoint)
     if found and method:
         owner = API_REPO_PATH.search(endpoint)
-        return gate_pr(found.group(1), f"{owner.group(1)}/{owner.group(2)}" if owner else "", cwd)
+        return gate_pr(found.group(1), f"{owner.group(1)}/{owner.group(2)}" if owner else "", cwd,
+                       api_fields(args).get("sha"), args, True)
     if method:
+        if api_method(args) == "DELETE" and "/git/refs" in api_endpoint(args).lower():
+            return "an agent never deletes a ref (a branch or tag) through gh api; leave the branch for the owner to delete"
         if has_glob([api_endpoint(args).split("?", 1)[0]]):
             return "a glob or brace in a gh api endpoint hides the target; the merge gate fails closed"
         return api_write_denial(args, protected_branches(cwd))
@@ -926,7 +1091,7 @@ def merge_bash_denial(words: list[str], cwd: Path, line_watched: bool = False) -
             selector: str | None = merge_selector(rest[2:])
             if selector is None:
                 return "the PR argument of this merge is not a number, branch or PR URL; the merge gate fails closed"
-            return gate_pr(selector, repo_flag(rest[2:]) or repo, cwd)
+            return gate_pr(selector, repo_flag(rest[2:]) or repo, cwd, match_head_pin(rest[2:]), rest[2:])
         if rest[:1] == ["api"]:
             if has_expansion(rest[1:]):
                 return "a shell expansion in a gh api call hides the endpoint; the merge gate fails closed"
