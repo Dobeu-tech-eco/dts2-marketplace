@@ -23,7 +23,7 @@ from typing import Any, Final
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import miniyaml  # noqa: E402
 from doctor import prepare_sandbox  # noqa: E402
-from state_io import CONFIG_REL, FileStore, LockBusy, atomic_write  # noqa: E402
+from state_io import CONFIG_REL, SANDBOX_FALLBACK_REL, FileStore, LockBusy, atomic_write  # noqa: E402
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
 TEMPLATE: Final[Path] = PLUGIN_ROOT / "templates" / "settings.unattended.json"
@@ -33,6 +33,11 @@ LOCAL_SETTINGS: Final[str] = ".claude/dts2-harness.local.md"
 AUTONOMY_KEY: Final[str] = "autonomy"
 AUTONOMY_UNATTENDED: Final[str] = "unattended"
 ENV_VAR: Final[str] = "DTS2_UNATTENDED"
+# What the sandbox block becomes when the OS sandbox cannot start on this machine (verified on a confined Linux seat): commands
+# run unsandboxed instead of every Bash call failing. The strict template block comes back once a probe passes again.
+RELAXED_SANDBOX: Final[dict[str, bool]] = {"enabled": True, "failIfUnavailable": False, "allowUnsandboxedCommands": True}
+JSON_INDENT: Final[int] = 2
+BANNER_HEAD: Final[str] = "WARNING: OS SANDBOX RELAXED"
 TRUE_WORDS: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
 # Every policy.json deny rule id and the permission patterns that mirror it in the template. tests/test_unattended_profile.py
 # fails when policy.json gains a rule id that is not listed here, or when a pattern here is missing from the template.
@@ -127,25 +132,106 @@ def diff(scope: str, cwd: Path, home: Path) -> dict[str, Any]:
     return {"settings": str(target), **changes, "changed": bool(changes["added"])}
 
 
-def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback: str | None = None) -> dict[str, Any]:
+def is_relaxed(block: dict[str, Any]) -> bool:
+    return block.get("failIfUnavailable") is False and block.get("allowUnsandboxedCommands") is True
+
+
+def relaxed_warning(reason: str) -> str:
+    return f"Bash commands will run UNSANDBOXED on this machine: the OS sandbox could not start ({reason})"
+
+
+def read_fallback_targets(record: Path) -> dict[str, Any]:
+    """The per-settings-file entries of the fallback record. An old single-record file (top-level `settings`) reads as one target."""
+    try:
+        written: Any = json.loads(record.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+    if not isinstance(written, dict):
+        return {}
+    targets: Any = written.get("targets")
+    if isinstance(targets, dict):
+        return {key: value for key, value in targets.items() if isinstance(value, dict)}
+    legacy: Any = written.get("settings")
+    return {legacy: {key: value for key, value in written.items() if key != "settings"}} if isinstance(legacy, str) else {}
+
+
+def write_fallback_targets(record: Path, targets: dict[str, Any], latest: dict[str, Any] | None = None) -> None:
+    """Write the record, or delete it when no target remains. The loud top-level fields mirror the latest relax."""
+    if not targets:
+        record.unlink(missing_ok=True)
+        return
+    loud: dict[str, Any] = latest if latest is not None else list(targets.values())[-1]
+    payload: dict[str, Any] = {**loud, "unsandboxed": True, "targets": targets}
+    atomic_write(record, json.dumps(payload, indent=JSON_INDENT, ensure_ascii=False) + "\n")
+
+
+def write_fallback_record(cwd: Path, reason: str, settings: Path, block: dict[str, Any]) -> Path:
+    record: Path = cwd / SANDBOX_FALLBACK_REL
+    entry: dict[str, Any] = {"at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "reason": reason, "sandbox": block,
+                             "unsandboxed": True, "message": relaxed_warning(reason)}
+    write_fallback_targets(record, {**read_fallback_targets(record), str(settings): entry}, entry)
+    return record
+
+
+def restorable_record(cwd: Path, target: Path) -> Path | None:
+    """The fallback record when it holds an entry for this settings file: proof that a relaxed block there is ours, not the person's."""
+    record: Path = cwd / SANDBOX_FALLBACK_REL
+    return record if str(target) in read_fallback_targets(record) else None
+
+
+def clear_fallback_target(record: Path, target: Path) -> None:
+    """Drop this settings file's entry; the file goes only when no other target remains."""
+    targets: dict[str, Any] = read_fallback_targets(record)
+    targets.pop(str(target), None)
+    write_fallback_targets(record, targets)
+
+
+def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback: str | None = None,
+          sandbox_probed: bool = False) -> dict[str, Any]:
+    """Apply the profile. `sandbox_fallback` (a probe failure reason) writes the relaxed sandbox block over any block there,
+    strict or not; `sandbox_probed` says a probe passed, which restores a block this harness relaxed earlier."""
     target = settings_path(scope, cwd, home)
     current = load_json_object(target, missing_ok=True)
     profile = load_json_object(TEMPLATE, missing_ok=False)
+    strict: dict[str, Any] = profile["sandbox"]
     if sandbox_fallback:
         profile.pop("sandbox", None)
     merged, changes = merge(current, profile)
-    removed = bool(sandbox_fallback and "sandbox" in merged)
-    if removed:
-        del merged["sandbox"]
-    changed = bool(changes["added"] or removed)
+    relaxed: dict[str, Any] | None = None
+    restore: Path | None = None
+    if sandbox_fallback:
+        existing: Any = merged.get("sandbox")
+        block: dict[str, Any] = {**(existing if isinstance(existing, dict) else {}), **RELAXED_SANDBOX}
+        merged["sandbox"] = block
+        relaxed = {"reason": sandbox_fallback, "sandbox": block, "warning": relaxed_warning(sandbox_fallback), "record": None}
+    elif sandbox_probed and isinstance(merged.get("sandbox"), dict) and is_relaxed(merged["sandbox"]):
+        restore = restorable_record(cwd, target)
+        if restore is not None:
+            merged["sandbox"] = {**merged["sandbox"], **{key: copy.deepcopy(strict[key]) for key in RELAXED_SANDBOX}}
+    changed = merged != current
     backup: Path | None = backup_path(target) if changed and target.exists() else None
-    if changed and not dry_run:
-        if backup is not None:
-            shutil.copy2(target, backup)
-        atomic_write(target, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+    if not dry_run:
+        if changed:
+            if backup is not None:
+                shutil.copy2(target, backup)
+            atomic_write(target, json.dumps(merged, indent=2, ensure_ascii=False) + "\n")
+        if relaxed is not None:
+            relaxed["record"] = str(write_fallback_record(cwd, sandbox_fallback or "", target, relaxed["sandbox"]))
+        elif restore is not None:
+            clear_fallback_target(restore, target)
     return {"settings": str(target), **changes, "changed": changed, "dry_run": dry_run, "sandbox_fallback": sandbox_fallback,
-            "backup": str(backup) if backup else None,
+            "sandbox_relaxed": relaxed, "backup": str(backup) if backup else None,
             "next": f"set `{AUTONOMY_KEY}: {AUTONOMY_UNATTENDED}` in {LOCAL_SETTINGS} so the PermissionDenied hook parks the lane"}
+
+
+def relaxed_banner(relaxed: dict[str, Any]) -> str:
+    return "\n".join([
+        f"{BANNER_HEAD}: {relaxed['reason']}",
+        "  The unattended profile was written with sandbox.failIfUnavailable false and sandbox.allowUnsandboxedCommands true,",
+        "  because a strict sandbox that cannot start would fail every Bash command.",
+        "  Bash commands will run UNSANDBOXED on this machine until the sandbox can start again.",
+        f"  Record: {relaxed.get('record') or SANDBOX_FALLBACK_REL}",
+        "  The strict block returns on its own the next time a probe passes (re-run this command)."])
 
 
 def ensure_run_profile(cwd: Path) -> dict[str, Any]:
@@ -173,7 +259,7 @@ def ensure_run_profile(cwd: Path) -> dict[str, Any]:
             if name == LOCAL_SETTINGS:
                 updated = "---\n" + updated + "---" + (body or "\n")
             updates.append((path, updated))
-        profile = apply("local", cwd, Path.home(), dry_run=False, sandbox_fallback=fallback)
+        profile = apply("local", cwd, Path.home(), dry_run=False, sandbox_fallback=fallback, sandbox_probed=fallback is None)
         if profile["changed"]:
             changed.append(str(Path(profile["settings"]).relative_to(cwd)))
         for path, updated in updates:
@@ -181,7 +267,9 @@ def ensure_run_profile(cwd: Path) -> dict[str, Any]:
                 shutil.copy2(path, backup_path(path))
             atomic_write(path, updated)
             changed.append(str(path.relative_to(cwd)))
-    return {"changed": changed, "sandbox_fallback": fallback}
+    relaxed = profile["sandbox_relaxed"]
+    return {"changed": changed, "sandbox_fallback": fallback, "sandbox_relaxed": relaxed,
+            "sandbox_record": relaxed["record"] if relaxed else None}
 
 
 def omit_unattended_sandbox(cwd: Path) -> None:
@@ -238,9 +326,10 @@ def main() -> int:
                 result = diff(args.scope, cwd, home)
             else:
                 fallback = prepare_sandbox() if args.prepare_sandbox and not args.dry_run else None
-                result = apply(args.scope, cwd, home, args.dry_run, sandbox_fallback=fallback)
-        if fallback := result.get("sandbox_fallback"):
-            print(f"warning: OS sandbox omitted: {fallback}", file=sys.stderr)
+                probed = bool(args.prepare_sandbox and not args.dry_run) and fallback is None
+                result = apply(args.scope, cwd, home, args.dry_run, sandbox_fallback=fallback, sandbox_probed=probed)
+        if relaxed := result.get("sandbox_relaxed"):
+            print(relaxed_banner(relaxed), file=sys.stderr)
     except (OSError, LockBusy, ProfileError) as error:
         print(f"unattended error: {error}", file=sys.stderr)
         return 1

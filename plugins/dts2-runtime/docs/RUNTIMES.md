@@ -2,7 +2,7 @@
 
 Which runtimes the harness supports and the exit codes each one reports. It is for anyone running `dpp` or the headless runner outside plain Linux or macOS.
 
-`scripts/doctor.py` reports the platform, the sandbox tools (`bwrap`, `socat` on Linux), the auth method and the host. Use `doctor.py --prepare-sandbox` to prepare the tools and report any fallback. DPP preflight attempts preparation automatically and reports any fallback in the ledger and run status.
+`scripts/doctor.py` reports the platform, the sandbox tools (`bwrap`, `socat` on Linux), the auth method and the host. Use `doctor.py --prepare-sandbox` to prepare the tools and report any fallback. It also starts one real sandboxed process (a probe), because installed tools do not prove the sandbox can start; a failed probe is reported as the fallback. DPP preflight attempts preparation automatically and reports any fallback in the ledger and run status.
 
 ## For people
 
