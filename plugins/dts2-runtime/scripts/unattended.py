@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import approvals  # noqa: E402
 import miniyaml  # noqa: E402
 from doctor import prepare_sandbox  # noqa: E402
 from state_io import CONFIG_REL, SANDBOX_FALLBACK_REL, FileStore, LockBusy, atomic_write  # noqa: E402
@@ -60,8 +61,27 @@ POLICY_MIRRORS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+SANDBOX_GRANT_KIND: Final[str] = "unsafe_no_sandbox"
+SANDBOX_GRANT_KEY: Final[str] = "sandbox-fallback"
+
+
 class ProfileError(Exception):
     """A refusal: nothing was written."""
+
+
+def sandbox_off_allowed(cwd: Path) -> bool:
+    """True when the person granted the standing `unsafe_no_sandbox` approval keyed `sandbox-fallback` in this repo's
+    .claude/settings.local.json. Only that grant lets the harness turn the OS sandbox off on its own."""
+    return approvals.is_human_approved(SANDBOX_GRANT_KIND, SANDBOX_GRANT_KEY, cwd)
+
+
+def sandbox_off_refusal(reason: str) -> str:
+    """Why the sandbox was not turned off, and the one setting that allows it."""
+    return (f"the OS sandbox cannot start on this machine ({reason}). The harness will not turn it off by itself, because repo test and lint "
+            "commands would then run unsandboxed. Nothing was changed and the strict sandbox block stays.\n"
+            "  To allow the sandbox-off fallback for this repo, add this to .claude/settings.local.json yourself (a model cannot) and run again:\n"
+            f'    {{"{approvals.APPROVALS_KEY}": {{"{SANDBOX_GRANT_KIND}": ["{SANDBOX_GRANT_KEY}"]}}}}\n'
+            "  Or fix the sandbox (see `python3 scripts/doctor.py`), or run under WSL2 or a machine where it starts.")
 
 
 def load_json_object(path: Path, missing_ok: bool) -> dict[str, Any]:
@@ -191,6 +211,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
           sandbox_probed: bool = False) -> dict[str, Any]:
     """Apply the profile. `sandbox_fallback` (a probe failure reason) writes the relaxed sandbox block over any block there,
     strict or not; `sandbox_probed` says a probe passed, which restores a block this harness relaxed earlier."""
+    if sandbox_fallback and not sandbox_off_allowed(cwd):
+        raise ProfileError(sandbox_off_refusal(sandbox_fallback))
     target = settings_path(scope, cwd, home)
     current = load_json_object(target, missing_ok=True)
     profile = load_json_object(TEMPLATE, missing_ok=False)
@@ -228,6 +250,7 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
 def relaxed_banner(relaxed: dict[str, Any]) -> str:
     return "\n".join([
         f"{BANNER_HEAD}: {relaxed['reason']}",
+        f"  Allowed by your {SANDBOX_GRANT_KIND} approval keyed {SANDBOX_GRANT_KEY} in .claude/settings.local.json.",
         "  The unattended profile was written with sandbox.enabled false (the sandbox is turned OFF), failIfUnavailable false",
         "  and allowUnsandboxedCommands true, because a sandbox that cannot start fails every Bash command.",
         "  Bash commands will run UNSANDBOXED on this machine until the sandbox can start again.",
