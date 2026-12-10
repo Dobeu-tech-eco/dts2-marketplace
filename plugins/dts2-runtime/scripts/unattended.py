@@ -22,6 +22,7 @@ from typing import Any, Final
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals  # noqa: E402
+import portable  # noqa: E402
 import miniyaml  # noqa: E402
 from doctor import prepare_sandbox  # noqa: E402
 from state_io import CONFIG_REL, SANDBOX_FALLBACK_REL, FileStore, LockBusy, atomic_write  # noqa: E402
@@ -211,7 +212,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
           sandbox_probed: bool = False) -> dict[str, Any]:
     """Apply the profile. `sandbox_fallback` (a probe failure reason) writes the relaxed sandbox block over any block there,
     strict or not; `sandbox_probed` says a probe passed, which restores a block this harness relaxed earlier."""
-    if sandbox_fallback and not sandbox_off_allowed(cwd):
+    # Native Windows has no OS sandbox at all; each lane there already needs its own unsafe_no_sandbox approval.
+    if sandbox_fallback and not portable.IS_WINDOWS and not sandbox_off_allowed(cwd):
         raise ProfileError(sandbox_off_refusal(sandbox_fallback))
     target = settings_path(scope, cwd, home)
     current = load_json_object(target, missing_ok=True)

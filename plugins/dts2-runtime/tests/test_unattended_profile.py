@@ -257,6 +257,12 @@ class SandboxRelaxTests(unittest.TestCase):
         self.assertNotIn("sandbox", self.saved())
         self.assertFalse(self.record.exists())
 
+    def test_native_windows_fallback_needs_no_grant(self) -> None:
+        self.revoke()
+        with mock.patch.object(unattended.portable, "IS_WINDOWS", True):
+            self.ensure("native Windows has no OS sandbox")
+        self.assertIs(self.saved()["sandbox"]["enabled"], False)
+
     def test_a_grant_for_another_key_does_not_allow_the_fallback(self) -> None:
         self.settings.write_text(json.dumps({"dts2_approvals": {"unsafe_no_sandbox": ["lane-a"]}}), encoding="utf-8")
         with self.assertRaises(unattended.ProfileError):
