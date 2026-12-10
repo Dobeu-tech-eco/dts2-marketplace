@@ -59,6 +59,14 @@ class QuotedOperatorTests(unittest.TestCase):
         words = guard.segments('grep "a;b" f && git ' + "push origin main")
         self.assertIn(["git", "push", "origin", "main"], words)
 
+    def test_quote_in_a_comment_does_not_hide_the_next_line(self) -> None:
+        command = "echo ready # don't publish yet\ngit " + "push --force origin main\n# '"
+        self.assertIn(["git", "push", "--force", "origin", "main"], guard.segments(command))
+        self.assertIsNotNone(guard.merge_denial(bash(command), self.root))
+
+    def test_hash_inside_a_word_is_not_a_comment(self) -> None:
+        self.assertEqual(guard.split_segments("echo a#b; ls"), ["echo a#b", " ls"])
+
 
 if __name__ == "__main__":
     unittest.main()

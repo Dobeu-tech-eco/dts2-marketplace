@@ -350,6 +350,12 @@ def split_segments(command: str) -> list[str]:
             quote = c
             i += 1
             continue
+        if c == "#" and (i == 0 or command[i - 1].isspace() or command[i - 1] in ";|&("):
+            # A shell comment runs to the newline; its quotes must not swallow the commands on the next lines.
+            parts.append(command[start:i])
+            newline: int = command.find("\n", i)
+            i = start = len(command) if newline < 0 else newline
+            continue
         match = SEGMENT_SPLIT.match(command, i)
         if match is None:
             i += 1
