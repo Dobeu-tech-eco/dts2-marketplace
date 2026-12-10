@@ -5,7 +5,7 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from model_call import (
     read_budget, read_supervisor,
@@ -80,14 +80,19 @@ def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Pat
                     SON_LEASE_EPOCH: str(lease_epoch(lease))}}
 
 
+DRAFT_SHAPE: Final[str] = '{"lanes": [{"id", "item", "files", "ids", "depends_on", "tier"}]}'
+
+
 def load_draft(path: Path) -> dict[str, Any]:
     """A draft manifest for plan: same shape as load_manifest, but plan applies the lane cap itself."""
     try:
         data: Any = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise LaneError(f"cannot read draft {path}: {exc}") from exc
+    if isinstance(data, list) and data and all(isinstance(x, dict) for x in data):
+        data = {"lanes": data}
     if not isinstance(data, dict) or not isinstance(data.get("lanes"), list) or not data["lanes"]:
-        raise LaneError("draft has no lanes")
+        raise LaneError(f"draft has no lanes; expected {DRAFT_SHAPE} or a bare array of lane objects")
     return data
 
 
