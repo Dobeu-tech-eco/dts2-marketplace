@@ -205,6 +205,41 @@ class SandboxRelaxTests(unittest.TestCase):
         self.assertIn("UNSANDBOXED", result["sandbox_relaxed"]["warning"])
         self.assertEqual(result["sandbox_fallback"], PROBE_FAILURE)
 
+    def test_probe_failure_turns_the_sandbox_off_in_the_saved_local_settings(self) -> None:
+        self.ensure(PROBE_FAILURE)
+        box = self.saved()["sandbox"]
+        self.assertIs(box["enabled"], False)
+        self.assertIs(box["failIfUnavailable"], False)
+        self.assertIs(box["allowUnsandboxedCommands"], True)
+        self.assertIn(str(self.settings), json.loads(self.record.read_text(encoding="utf-8"))["targets"])
+
+    def test_later_probe_pass_restores_every_strict_key_and_clears_the_record(self) -> None:
+        self.ensure(PROBE_FAILURE)
+        self.ensure(None)
+        box = self.saved()["sandbox"]
+        self.assertIs(box["enabled"], True)
+        self.assertIs(box["failIfUnavailable"], True)
+        self.assertIs(box["allowUnsandboxedCommands"], False)
+        self.assertFalse(self.record.exists())
+
+    def test_user_written_enabled_false_block_without_a_record_is_untouched_on_probe_pass(self) -> None:
+        self.settings.parent.mkdir(parents=True)
+        mine = {"enabled": False}
+        self.settings.write_text(json.dumps({"sandbox": mine}), encoding="utf-8")
+        self.ensure(None)
+        self.assertIs(self.saved()["sandbox"]["enabled"], False, "the person's own value is kept; only missing keys are added")
+        self.assertFalse(self.record.exists())
+
+    def test_old_5_10_10_relaxed_block_is_restored_on_pass_and_turned_off_on_failure(self) -> None:
+        old = {"enabled": True, "failIfUnavailable": False, "allowUnsandboxedCommands": True}
+        self.settings.parent.mkdir(parents=True)
+        for probe, wanted in ((None, template()["sandbox"]), (PROBE_FAILURE, unattended.RELAXED_SANDBOX)):
+            self.settings.write_text(json.dumps({"sandbox": old}), encoding="utf-8")
+            unattended.write_fallback_record(self.root, "old", self.settings, old)
+            self.ensure(probe)
+            self.assertEqual(self.saved()["sandbox"], wanted)
+            self.record.unlink(missing_ok=True)
+
     def test_probe_failure_overrides_an_already_written_strict_block(self) -> None:
         self.settings.parent.mkdir(parents=True)
         self.settings.write_text(json.dumps({"sandbox": template()["sandbox"]}), encoding="utf-8")
@@ -222,6 +257,7 @@ class SandboxRelaxTests(unittest.TestCase):
         self.assertTrue(text.startswith("WARNING: OS SANDBOX RELAXED"))
         self.assertIn("CAP_SYS_ADMIN", text)
         self.assertIn("unsandboxed", text.lower())
+        self.assertIn("sandbox.enabled false", text)
         self.assertIn(unattended.SANDBOX_FALLBACK_REL, text)
         self.assertEqual(self.saved()["sandbox"], unattended.RELAXED_SANDBOX)
         self.assertTrue(self.record.exists())
