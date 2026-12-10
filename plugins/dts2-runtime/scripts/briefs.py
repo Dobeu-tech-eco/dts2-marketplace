@@ -87,6 +87,7 @@ def son_brief(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: in
     """The son's own brief: the lane facts filled into templates/son-brief.md."""
     values: dict[str, str] = son_values(manifest, lane_id, epoch, max_bundle)
     values["runs_dir"] = shlex.quote((runs_dir or Path(RUNS_REL)).resolve().as_posix())
+    values["plugin_root"] = PLUGIN_ROOT.as_posix()  # absolute, so the command text matches the lane allow rule
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), read_text(SON_TEMPLATE))
 
 
