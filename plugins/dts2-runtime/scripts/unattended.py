@@ -33,9 +33,10 @@ LOCAL_SETTINGS: Final[str] = ".claude/dts2-harness.local.md"
 AUTONOMY_KEY: Final[str] = "autonomy"
 AUTONOMY_UNATTENDED: Final[str] = "unattended"
 ENV_VAR: Final[str] = "DTS2_UNATTENDED"
-# What the sandbox block becomes when the OS sandbox cannot start on this machine (verified on a confined Linux seat): commands
-# run unsandboxed instead of every Bash call failing. The strict template block comes back once a probe passes again.
-RELAXED_SANDBOX: Final[dict[str, bool]] = {"enabled": True, "failIfUnavailable": False, "allowUnsandboxedCommands": True}
+# What the sandbox block becomes when the OS sandbox cannot start on this machine (verified on a confined Linux seat): the sandbox is
+# turned OFF, because with `enabled` true Claude Code still tries to start it for every Bash command and they all die. The strict
+# template block comes back once a probe passes again.
+RELAXED_SANDBOX: Final[dict[str, bool]] = {"enabled": False, "failIfUnavailable": False, "allowUnsandboxedCommands": True}
 JSON_INDENT: Final[int] = 2
 BANNER_HEAD: Final[str] = "WARNING: OS SANDBOX RELAXED"
 TRUE_WORDS: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
@@ -137,7 +138,7 @@ def is_relaxed(block: dict[str, Any]) -> bool:
 
 
 def relaxed_warning(reason: str) -> str:
-    return f"Bash commands will run UNSANDBOXED on this machine: the OS sandbox could not start ({reason})"
+    return f"Bash commands will run UNSANDBOXED on this machine: the OS sandbox could not start, so it was turned off ({reason})"
 
 
 def read_fallback_targets(record: Path) -> dict[str, Any]:
@@ -227,8 +228,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
 def relaxed_banner(relaxed: dict[str, Any]) -> str:
     return "\n".join([
         f"{BANNER_HEAD}: {relaxed['reason']}",
-        "  The unattended profile was written with sandbox.failIfUnavailable false and sandbox.allowUnsandboxedCommands true,",
-        "  because a strict sandbox that cannot start would fail every Bash command.",
+        "  The unattended profile was written with sandbox.enabled false (the sandbox is turned OFF), failIfUnavailable false",
+        "  and allowUnsandboxedCommands true, because a sandbox that cannot start fails every Bash command.",
         "  Bash commands will run UNSANDBOXED on this machine until the sandbox can start again.",
         f"  Record: {relaxed.get('record') or SANDBOX_FALLBACK_REL}",
         "  The strict block returns on its own the next time a probe passes (re-run this command)."])
@@ -272,16 +273,55 @@ def ensure_run_profile(cwd: Path) -> dict[str, Any]:
             "sandbox_record": relaxed["record"] if relaxed else None}
 
 
-def omit_unattended_sandbox(cwd: Path) -> None:
-    """Remove only the unattended template block if applied before preflight."""
-    profile = load_json_object(TEMPLATE, missing_ok=False)
-    for scope in ("project", "local"):
-        target = settings_path(scope, cwd, Path.home())
-        settings = load_json_object(target, missing_ok=True)
-        if settings.get("sandbox") == profile["sandbox"]:
+RELAX_SCOPES: Final[tuple[str, ...]] = ("project", "local")
+
+
+def recorded_relaxed_targets(cwd: Path) -> list[Path]:
+    """The project and local settings files whose block is a relaxed block this harness recorded (never a user's own)."""
+    found: list[Path] = []
+    for scope in RELAX_SCOPES:
+        target: Path = settings_path(scope, cwd, Path.home())
+        block: Any = load_json_object(target, missing_ok=True).get("sandbox")
+        if isinstance(block, dict) and is_relaxed(block) and restorable_record(cwd, target) is not None:
+            found.append(target)
+    return found
+
+
+def relax_unattended_sandbox(cwd: Path, reason: str) -> list[Path]:
+    """Turn the sandbox off in the project and local settings files whose block is the strict template block or an already
+    recorded relaxed block, and record each in .harness/sandbox-fallback.json. Any other block is the person's own and stays."""
+    strict: dict[str, Any] = load_json_object(TEMPLATE, missing_ok=False)["sandbox"]
+    relaxed_now: list[Path] = recorded_relaxed_targets(cwd)
+    touched: list[Path] = []
+    for scope in RELAX_SCOPES:
+        target: Path = settings_path(scope, cwd, Path.home())
+        settings: dict[str, Any] = load_json_object(target, missing_ok=True)
+        block: Any = settings.get("sandbox")
+        if block != strict and target not in relaxed_now:
+            continue
+        relaxed: dict[str, Any] = {**(block if isinstance(block, dict) else {}), **RELAXED_SANDBOX}
+        if relaxed != block:
             shutil.copy2(target, backup_path(target))
-            del settings["sandbox"]
-            atomic_write(target, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+            atomic_write(target, json.dumps({**settings, "sandbox": relaxed}, indent=2, ensure_ascii=False) + "\n")
+        write_fallback_record(cwd, reason, target, relaxed)
+        touched.append(target)
+    return touched
+
+
+def restore_unattended_sandbox(cwd: Path) -> list[Path]:
+    """Put the strict template sandbox keys back into every recorded relaxed block (a probe passed) and clear its record entry."""
+    strict: dict[str, Any] = load_json_object(TEMPLATE, missing_ok=False)["sandbox"]
+    restored: list[Path] = []
+    for target in recorded_relaxed_targets(cwd):
+        settings: dict[str, Any] = load_json_object(target, missing_ok=True)
+        shutil.copy2(target, backup_path(target))
+        block: dict[str, Any] = {**settings["sandbox"], **{key: copy.deepcopy(strict[key]) for key in RELAXED_SANDBOX}}
+        atomic_write(target, json.dumps({**settings, "sandbox": block}, indent=2, ensure_ascii=False) + "\n")
+        record: Path | None = restorable_record(cwd, target)
+        if record is not None:
+            clear_fallback_target(record, target)
+        restored.append(target)
+    return restored
 
 
 def is_unattended(cwd: Path, source: dict[str, str] | None = None) -> bool:
