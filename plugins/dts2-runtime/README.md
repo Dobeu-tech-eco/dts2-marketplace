@@ -81,7 +81,7 @@ On a version before 4.0 the installed plugin is `dts2-harness`. Run `/plugin uni
 - `git` (2.38 or newer) and bash for the hooks. On Windows, Git Bash works, and Claude Code already uses it.
 - The `gh` CLI, signed in, for anything that opens or sweeps pull requests (`ship`, `pr-sweep`, `dpp`, `autopilot`).
 - Linux, macOS, native Windows (the `unsafe_no_sandbox` approval is required), WSL2 or T3 Code for parallel runs. WSL2 gives full sandboxing. See [docs/RUNTIMES.md](docs/RUNTIMES.md).
-- Optional: `claude-agent-sdk` for the headless runner. Optional: the command-line tools for other AI providers (`codex`, `gemini`, `grok`, `opencode`, `copilot`, `muse`) if you want them on the roster. `autopilot` votes across three providers, so it needs three installed and signed in.
+- Optional: `claude-agent-sdk` for the headless runner. Optional: the command-line tools for other AI providers (`codex`, `gemini`, `grok`, `opencode`, `copilot`, `muse`, `droid`, `vibe`, `kiro-cli`, `pi`, `fx`) if you want them on the roster. `autopilot` votes across three providers, so it needs three installed and signed in.
 
 To check all of this on your machine, run `python3 scripts/doctor.py` from the plugin folder, or `make doctor` in a clone of the marketplace repo.
 
@@ -156,6 +156,11 @@ One profile per provider lives in `profiles/agents/`. `tokenBurn` is a relative,
 | opencode | CLI default | builder | 2 | medium |
 | copilot | CLI default | builder, security reviewer | 2 | medium |
 | muse | muse-spark-1.3 on every tier | builder, second opinion (Meta's Muse Code terminal tool) | 2 | medium |
+| factory-droid | CLI default | builder, second opinion (Factory `droid exec`) | 2 | medium |
+| mistral-vibe | CLI default | builder (Mistral `vibe --prompt`) | 2 | medium |
+| kiro | CLI default | builder (`kiro-cli chat --no-interactive`) | 2 | medium |
+| pi | CLI default | builder, second opinion (`pi --print`) | 2 | medium |
+| fx | CLI default | builder (Vercel `fx ask`) | 2 | medium |
 | cursor | IDE default | builder (handoff only, no dispatch) | 0 | medium |
 | antigravity | IDE default | builder (handoff only, no dispatch) | 0 | medium |
 
@@ -302,6 +307,7 @@ Tradeoffs:
 - Impeccable and marketing-skills are separate plugins. The harness uses them when installed and does not bundle them.
 - Grok review and builder commands (`roster.py command`) were exercised on 2026-10-22. Model ids stay marked unverified.
 - Muse Code CLI flags and the `muse-spark-1.3` model id are unverified and user-editable.
+- The factory-droid, mistral-vibe, kiro, pi and fx profiles come from public docs only. Their flags and model ids are unverified and user-editable, and none of them can lead.
 - The Sol 6.1 roster slot is user-editable. Check it matches what you run.
 
 ## Troubleshooting

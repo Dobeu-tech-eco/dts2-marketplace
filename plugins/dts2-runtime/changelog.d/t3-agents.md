@@ -1,0 +1,2 @@
+### Added
+- Five T3 Code agents join the roster as profiles: `factory-droid` (`droid exec`), `mistral-vibe` (`vibe --prompt`), `kiro` (`kiro-cli chat --no-interactive`), `pi` (`pi --print`) and `fx` (`fx ask`). Each is detected by its installed CLI; a missing CLI is unavailable and never blocks a run. All five are unverified (written from public docs, never run), have null model ids, and cannot lead or sign off. `roster.py t3` maps every T3 Code agent id to its dt profiles, and `docs/RUNTIMES.md` lists the mapping.
