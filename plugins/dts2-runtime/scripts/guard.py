@@ -39,7 +39,7 @@ MERGE_GO_NAME: Final[str] = "merge-go.md"
 HEAD_LINE: Final[re.Pattern[str]] = re.compile(r"^Verified head:\s*([0-9a-f]{7,40})\s*$", re.M)
 BASE_LINE: Final[re.Pattern[str]] = re.compile(r"^Base:\s*(\S+)\s+([0-9a-f]{7,40})\s*$", re.M)
 PROTECTED_BRANCHES: Final[frozenset[str]] = frozenset({"main", "master"})
-SEGMENT_SPLIT: Final[re.Pattern[str]] = re.compile(r"&&|\|\||(?<![&>])&(?![&>])|[;|\n]")
+SEGMENT_SPLIT: Final[re.Pattern[str]] = re.compile(r"&&|\|\||(?<![&>])&(?![&>])|[;|\n]")  # unquoted operators; see split_segments
 WRAPPERS: Final[frozenset[str]] = frozenset({"env", "sudo", "command", "exec", "timeout", "time", "nice", "nohup", "stdbuf",
                                              "builtin", "xargs"})
 SHELLS: Final[frozenset[str]] = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
@@ -329,6 +329,37 @@ def tokenize(part: str) -> tuple[list[str], list[tuple[str, str]]]:
     return words, redirects
 
 
+def split_segments(command: str) -> list[str]:
+    """Split a shell line at `&&`, `||`, `|`, `&`, `;` and newlines that sit outside quotes and are not backslash-escaped, so a
+    quoted `\\|` or `;` (a grep pattern) stays inside its word. An unbalanced quote swallows the rest of the line into one
+    part, which then fails to tokenize (the fail-closed case `parse_failed` reports)."""
+    parts: list[str] = []
+    start: int = 0
+    quote: str = ""
+    i: int = 0
+    while i < len(command):
+        c: str = command[i]
+        if c == "\\" and quote != "'":
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+            i += 1
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            continue
+        match = SEGMENT_SPLIT.match(command, i)
+        if match is None:
+            i += 1
+            continue
+        parts.append(command[start:i])
+        i = start = match.end()
+    parts.append(command[start:])
+    return parts
+
+
 def cleaned(part: str) -> str:
     return part.strip().lstrip("({ \t").rstrip(")} \t")
 
@@ -343,7 +374,7 @@ def parts_of(command: str, depth: int, notes: list[str] | None = None) -> list[t
     command = join_continuations(command)
     for inner in substitutions(command):
         found += parts_of(inner, depth + 1, notes)
-    for part in SEGMENT_SPLIT.split(command):
+    for part in split_segments(command):
         try:
             words, redirects = tokenize(cleaned(part))
         except ValueError:
@@ -384,7 +415,7 @@ def unparsable(command: str, depth: int) -> bool:
     for inner in substitutions(command):
         if unparsable(inner, depth + 1):
             return True
-    for part in SEGMENT_SPLIT.split(command):
+    for part in split_segments(command):
         try:
             tokenize(cleaned(part))
         except ValueError:
