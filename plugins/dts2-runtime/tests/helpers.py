@@ -93,3 +93,13 @@ def make_fake_home(
     lines: list[str] = [_usage_line(p) for p, n in (usage or {}).items() for _ in range(n)]
     _write(home / "projects" / "p" / "s.jsonl", "\n".join(lines) + "\n")
     return home
+
+
+def grant_sandbox_fallback(repo: Path) -> None:
+    """The person's standing grant that lets the harness turn the OS sandbox off when the probe fails (a machine whose probe
+    passes never needs it, so tests that run a real preflight on any machine grant it first)."""
+    marker: Path = repo / ".claude" / "settings.local.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    current: dict[str, Any] = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
+    current["dts2_approvals"] = {**current.get("dts2_approvals", {}), "unsafe_no_sandbox": ["sandbox-fallback"]}
+    marker.write_text(json.dumps(current), encoding="utf-8")
