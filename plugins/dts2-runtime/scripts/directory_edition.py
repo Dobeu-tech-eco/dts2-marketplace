@@ -72,12 +72,15 @@ REPLACEMENTS: Final[tuple[tuple[str, str], ...]] = (
     ("CODEX_API_KEY", "the Codex API key"),
     ("XAI_API_KEY", "the xAI API key"),
     ("KNOWLEDGE_TOKEN", "the knowledge token"),
+    ("KIRO_API_KEY", "the Kiro API key"),
+    ("GEMINI_API_KEY", "the Gemini API key"),
+    ("OPENAI_API_KEY", "the OpenAI API key"),
     ("SSH_AUTH_SOCK", "the SSH agent socket"),
 )
 BANNED: Final[tuple[str, ...]] = (
     "npx", "bunx", "uvx", "pipx", "pnpm dlx", "yarn dlx", "curl -fsSL", "| sh", "| bash", "#!",
     "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "CODEX_API_KEY", "XAI_API_KEY",
-    "KNOWLEDGE_TOKEN", "SSH_AUTH_SOCK",
+    "KNOWLEDGE_TOKEN", "KIRO_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK",
 )
 DIRECTORY_SECTION: Final[str] = """## Directory edition
 

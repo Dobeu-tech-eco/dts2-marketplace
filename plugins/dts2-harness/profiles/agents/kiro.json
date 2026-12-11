@@ -43,7 +43,7 @@
   },
   "notes": [
     "T3 Code agent id kiro. Detected by the installed `kiro-cli` CLI; a missing CLI means unavailable (not installed) and never blocks a run.",
-    "Checked 2026-12-10 against https://kiro.dev/docs/cli/headless/: `kiro-cli chat --no-interactive \"prompt\"` (prompt as argument or stdin); `--trust-all-tools` or `--trust-tools=<ids>` auto-approves tool calls; `--model <id>`; `--effort <level>`; auth by a stored login or the KIRO_API_KEY variable (paid plans); exit 1 for a prompt that does not fit the context window, 4 for an unavailable agent or mode.",
+    "Checked 2026-12-10 against https://kiro.dev/docs/cli/headless/: `kiro-cli chat --no-interactive \"prompt\"` (prompt as argument or stdin); `--trust-all-tools` or `--trust-tools=<ids>` auto-approves tool calls; `--model <id>`; `--effort <level>`; auth by a stored login or the the Kiro API key variable (paid plans); exit 1 for a prompt that does not fit the context window, 4 for an unavailable agent or mode.",
     "Builder only: `--trust-all-tools` approves shell too, and no read-only tool set is documented, so there is no second-opinion seat. Run it only inside the sandboxed workspace.",
     "Unverified: the CLI was never run here, the `--version` status command, login (the harness never runs it), and every model id (null).",
     "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."

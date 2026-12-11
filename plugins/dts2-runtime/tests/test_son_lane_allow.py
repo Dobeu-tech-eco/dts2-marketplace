@@ -151,10 +151,22 @@ class LaneHook(unittest.TestCase):
 
     def test_the_hook_refuses_a_starter_that_expands_a_secret_variable(self) -> None:
         for command in ("echo $CLAUDE_CODE_OAUTH_TOKEN", 'echo "${ANTHROPIC_API_KEY}"', "echo ${!CLAUDE*}", "ls $GH_TOKEN",
-                        "cat ${CLAUDE_CODE_OAUTH_TOKEN:-x}", "echo hi && echo $DTS2_PR_TOKEN"):
+                        "cat ${CLAUDE_CODE_OAUTH_TOKEN:-x}", "echo hi && echo $DTS2_PR_TOKEN", "echo $DTS2_KNOWLEDGE_TOKEN",
+                        "printenv DTS2_KNOWLEDGE_TOKEN", "printenv DTS2_SOME_API_KEY", "echo ${DTS2_DB_PASSWORD}", "printenv DTS2_X_SECRET"):
             self.assertIsNotNone(self.denial(command), command)
         for command in ('echo "$CLAUDE_PLUGIN_ROOT"', "echo ${HOME}/x", "ls $PWD", "echo $DTS2_RUN_STAMP", "echo '$HOME'"):
             self.assertIsNone(self.denial(command), command)
+
+
+class ProfileCredentialNames(unittest.TestCase):
+    def test_every_credential_variable_a_profile_names_is_banned_from_the_instruction_edition(self) -> None:
+        sys.path.insert(0, str(PLUGIN_ROOT / "scripts"))
+        import directory_edition
+        named: set[str] = set()
+        for path in (PLUGIN_ROOT / "profiles" / "agents").glob("*.json"):
+            named |= set(re.findall(r"\b[A-Z][A-Z0-9_]*_(?:API_KEY|TOKEN|SECRET)\b", path.read_text(encoding="utf-8")))
+        missing = sorted(n for n in named if not any(b in n for b in directory_edition.BANNED))
+        self.assertEqual(missing, [])
 
 
 class LaneBrief(unittest.TestCase):

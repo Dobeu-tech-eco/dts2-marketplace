@@ -97,7 +97,8 @@ INLINE_CODE_FLAGS: Final[frozenset[str]] = frozenset({"-c", "-m", "-e", "--eval"
 PLUGIN_ROOT_SPELLINGS: Final[tuple[str, ...]] = ("${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT")
 ENV_READER: Final[str] = "print" + "env"
 STARTERS: Final[frozenset[str]] = frozenset({"pwd", "ls", "cat", "echo", ENV_READER})  # the read-only words son_launch.STARTER_ALLOWED lists
-SAFE_ENV_NAME: Final[re.Pattern[str]] = re.compile(r"^(?:CLAUDE_PLUGIN_ROOT|DTS2_(?!PR_)[A-Z0-9_]+|HOME|PWD|USER|PATH)$")
+SAFE_ENV_NAME: Final[re.Pattern[str]] = re.compile(
+    r"^(?:CLAUDE_PLUGIN_ROOT|DTS2_(?!PR_)(?![A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL))[A-Z0-9_]+|HOME|PWD|USER|PATH)$")
 # A `$` in a starter's words: `$(` is left to the substitution check; anything else must be `$NAME` or `${NAME}` with a
 # non-secret name, so an expanded token, `${!PREFIX*}` and `${X:-y}` are refused.
 EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$(?!\()(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))?")
@@ -688,7 +689,7 @@ def starter_denial(command: str) -> str | None:
                for op, target in redirects):
             return "a read-only starter (pwd, ls, cat, echo) may not redirect its output outside the lane's tree; use the Write tool"
         if any(not SAFE_ENV_NAME.match(m.group(1) or m.group(2) or "") for w in words[1:] for m in EXPANSION.finditer(w)):
-            return "a read-only starter may expand only a non-secret variable (CLAUDE_PLUGIN_ROOT, DTS2_*, HOME, PWD, USER, PATH)"
+            return "a read-only starter may expand only a non-secret variable (CLAUDE_PLUGIN_ROOT, DTS2_* without TOKEN, KEY or SECRET, HOME, PWD, USER, PATH)"
         if Path(words[0]).name == ENV_READER and (len(words) < 2 or not all(SAFE_ENV_NAME.match(w) for w in words[1:])):
             return "name one non-secret variable; dumping the environment can print secrets"
     if found:
