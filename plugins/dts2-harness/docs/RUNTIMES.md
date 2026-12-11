@@ -20,11 +20,35 @@ Which runtimes the harness supports and the exit codes each one reports. It is f
 
 T3 Code (app.t3.codes) is detected best-effort: set `DTS2_HOST=t3code`, or any variable starting with `T3_CODE` or `T3CODE` is present. `doctor.py` reports the host. Sons are still started with `lanes.py spawn` on the machine running the session, signed in with that machine's own Claude login. T3's own thread launch is not used for sons. Tokens such as `the GitHub token` and `the SSH agent socket` are never passed.
 
+#### T3 Code agents on the roster
+
+Each T3 Code agent runs a CLI that is installed and signed in on the machine. The harness detects that CLI, not the T3 setting. A T3 agent that is disabled or not installed shows as unavailable (`not installed` in `roster.py probe`), is never counted on the roster, and never blocks a run. `roster.py t3` prints the table; `roster.py t3 --agent <id>` looks up one id.
+
+| T3 Code agent id | dt profile | Notes |
+|---|---|---|
+| `claudeAgent` | `claude`, `claude-api` | |
+| `codex`, `acpRegistry_codex` | `codex` | |
+| `codex-api-burn` | `codex-api` | API key |
+| `cursor`, `acpRegistry_cursor` | `cursor` | handoff only |
+| `grok` | `grok`, `grok-api` | |
+| `opencode` | `opencode` | |
+| `antigravity` and an account-suffixed antigravity id | `antigravity`, `gemini` | the suffixed id maps the same way |
+| `acpRegistry_github_copilot`, `acpRegistry_copilot` | `copilot` | |
+| `muse`, `acpRegistry_muse_code` | `muse` | |
+| `acpRegistry_factory_droid` | `factory-droid` | `droid exec`; unverified |
+| `acpRegistry_mistral_vibe` | `mistral-vibe` | `vibe --prompt`; unverified |
+| `kiro` | `kiro` | `kiro-cli chat --no-interactive`; unverified |
+| `pi` | `pi` | `pi --print`; unverified |
+| `fx` | `fx` | `fx ask`; unverified |
+
+The last five profiles were written from public docs and never run, so each is `verified: false` with null model ids, and none can lead or sign off. See each profile's `notes` for the page checked.
+
 ## For agents
 
 - The exit-code table below must match `TIMEOUT_MAPPING` in `scripts/doctor.py`. `tests/test_batch11_report.py` fails when they differ, so change both together.
 - Run `lanes.py preflight` before spawning. It records the OS sandbox fallback on native Windows. Start sons through `lanes.py spawn`.
 - In T3 Code, do not use T3's thread launch for sons. Use `lanes.py spawn`.
+- A T3 Code agent maps to dt profiles through `T3_AGENT_PROFILES` in `scripts/roster.py` (table above). Add a profile and its id together, and never write an account-specific T3 id into this repository.
 - `doctor.py` names the auth method and never prints its value. Keep it that way in anything you write.
 - `TEAM.md` is optional. When it is absent, do not invent seats and do not call `team_charter.py` for a decision: `/dt:model`, lanes and the autopilot vote already assign them. When it is present, `scripts/team_charter.py` is the only reader. If it warns that a seat is unreachable, show that one line and use the agent it names, or the harness roster when the agent is null. Do not stop the run, and do not retry a connector that did not answer.
 

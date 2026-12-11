@@ -7,6 +7,19 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.10.12]
+
+_Released 2026-12-10_
+
+### Added
+- Five T3 Code agents join the roster as profiles: `factory-droid` (`droid exec`), `mistral-vibe` (`vibe --prompt`), `kiro` (`kiro-cli chat --no-interactive`), `pi` (`pi --print`) and `fx` (`fx ask`). Each is detected by its installed CLI; a missing CLI is unavailable and never blocks a run. All five are unverified (written from public docs, never run), have null model ids, and cannot lead or sign off. `roster.py t3` maps every T3 Code agent id to its dt profiles, and `docs/RUNTIMES.md` lists the mapping.
+
+### Fixed
+- `lanes.py plan` accepts a draft written as a bare JSON array of lanes (it is read as `{"lanes": [...]}`), and a lane whose `"ids"` is a flat list (`"ids": ["0122"]`, read as one group). Any other `"ids"` type, or a draft that is neither shape, now ends in a clear error that names the lane and the expected shape instead of a traceback. The dpp skill shows an example draft with `"ids": {"migration": ["0122"]}`.
+- A lane started by `lanes.py spawn` can now run its own harness commands. The allowed rules cover `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/..."` in every spelling (`$CLAUDE_PLUGIN_ROOT`, quoted, absolute), so heartbeat, transition and status no longer end in `denied: Bash`. The deny list still wins, and now also matches `lanes.py` head commands with flags between the script and the command word.
+- Lanes may run `pwd`, `ls`, `cat`, `echo`, `git rev-parse` and an environment read of one non-secret variable. A chain is allowed only when every part is. The son hook refuses an output redirect that leaves the lane's tree, a bare environment dump and a substitution that hides another command.
+- The son brief prints harness commands with the absolute plugin path and tells a lane to use the Read tool, one command per call, and to switch to Read, Glob or Grep when a read-only command is denied instead of parking.
+
 ## [5.10.11]
 
 _Released 2026-12-10_
