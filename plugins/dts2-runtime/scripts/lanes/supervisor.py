@@ -324,6 +324,7 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     start_clock(runs_dir, stamp)
     gc_pause(runs_dir, stamp, cwd)
     prepare_lane(cwd, stamp, lane_id, runs_dir=runs_dir)
+    bootstrap_for_son(cwd, worktree, stamp, lane_id, runs_dir)
     if resume:
         gc_leases(runs_dir, int(time.time()))  # a crashed run's expired lease must not block the resumed one
     share, no_share = reserve_share(runs_dir, stamp, cwd, manifest, lane_id)
@@ -352,6 +353,20 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, cwd, agent)
     finally:
         release_share(runs_dir, stamp, lane_id)
+
+
+def bootstrap_for_son(cwd: Path, worktree: Path, stamp: str, lane_id: str, runs_dir: Path) -> None:
+    """The head installs the lane's dependencies (idempotent per lockfile state) before the son starts, so its checks do
+    not fail on a missing `node_modules`. A failed install never stops the lane: it is ledgered and warned about."""
+    from head_publish import bootstrap_lane  # lazy: head_publish is a head-only script that imports much of the runtime
+    try:
+        result: dict[str, Any] = bootstrap_lane(cwd, worktree, stamp, lane_id, runs_dir=runs_dir)
+    except (OSError, ValueError) as exc:
+        result = {"ok": False, "reason": f"bootstrap raised {type(exc).__name__}: {exc}"}
+    if not result.get("ok"):
+        reason: str = str(result.get("reason") or "bootstrap failed")
+        append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "bootstrap-failed", "reason": reason})
+        print(f"warning: lane {lane_id} bootstrap failed, starting the son anyway: {reason}", file=sys.stderr)
 
 
 def write_son_metadata(status_path: Path, changes: dict[str, Any]) -> None:

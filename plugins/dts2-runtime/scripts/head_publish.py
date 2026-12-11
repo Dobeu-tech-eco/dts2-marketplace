@@ -288,10 +288,13 @@ def ledger_missing_secrets(repo: Path, lane: str, names: list[str], today: date 
 
 
 def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict[str, str] | None = None,
-                   installer: Callable[[list[str], Path, dict[str, str]], int] | None = None) -> dict[str, Any]:
+                   installer: Callable[[list[str], Path, dict[str, str]], int] | None = None,
+                   runs_dir: Path | None = None) -> dict[str, Any]:
     """Idempotent per-lane bootstrap run by the head: install once per lockfile state, write the sanitized env file,
-    ledger the secrets the lane lacks. Never writes into the lane's branch."""
-    lane_dir: Path = Path(repo) / state_io.lane_rel(stamp, lane)
+    ledger the secrets the lane lacks. Never writes into the lane's branch. `runs_dir` is the run store when it is not
+    `<repo>/.harness/runs` (the lane dir is then `<runs_dir>/<stamp>/<lane>`)."""
+    lane_dir: Path = (Path(runs_dir) / str(state_io.Stamp.coerce(stamp)) / str(state_io.LaneId.coerce(lane))
+                      if runs_dir is not None else Path(repo) / state_io.lane_rel(stamp, lane))
     lane_dir.mkdir(parents=True, exist_ok=True)
     source: dict[str, str] = dict(os.environ) if host is None else host
     plain, secrets = split_env(env_example(worktree))

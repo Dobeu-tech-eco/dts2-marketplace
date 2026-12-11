@@ -320,6 +320,41 @@ class SpawnTests(SupervisorBase):
         self.assertIsNone(model_call.fallback_used(parsed, "opus"))
 
 
+class BootstrapOnSpawnTests(SupervisorBase):
+    """The head installs the lane's dependencies before the son starts; a failed install warns and the son still runs."""
+    def setUp(self) -> None:
+        super().setUp()
+        self.config("budget:\n  max_turns: 7\n")
+        self.preflight()
+        (self.worktree / "package-lock.json").write_text("{}", encoding="utf-8")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "npm"
+        fake.write_text("#!/bin/sh\npwd >> \"$FAKE_DIR/npm.log\"\nexit ${FAKE_NPM_EXIT:-0}\n", encoding="utf-8")
+        fake.chmod(0o755)
+        self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+
+    def installs(self) -> list[str]:
+        log = self.state / "npm.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+    def test_spawn_installs_in_the_lane_worktree_before_the_son(self) -> None:
+        result = self.spawn(PATH=self.path)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([str(Path(p).resolve()) for p in self.installs()], [str(self.worktree.resolve())])
+        self.assertEqual(len(self.son_calls()), 1)
+        self.assertTrue((self.lane_dir / "son.env").is_file(), "son.env lands in the run's lane dir")
+
+    def test_a_failed_install_is_ledgered_and_the_son_still_starts(self) -> None:
+        result = self.spawn(PATH=self.path, FAKE_NPM_EXIT="3")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.son_calls()), 1, "the lane keeps going")
+        events = [e for e in self.ledger() if e.get("event") == "bootstrap-failed"]
+        self.assertEqual(len(events), 1, self.ledger())
+        self.assertEqual(events[0]["lane"], "a")
+        self.assertIn("npm ci failed", events[0]["reason"])
+
+
 class CapTests(SupervisorBase):
     def setUp(self) -> None:
         super().setUp()
