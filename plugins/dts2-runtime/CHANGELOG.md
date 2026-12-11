@@ -17,6 +17,7 @@ _Released 2026-12-11_
 - The bootstrap no longer reports `ok: true` when packages are needed but were not installed. A missing installer binary (for example `installer not found: bun`), an installer that could not start, or a `package.json` with no install and no `node_modules` all return `ok: false`, which spawn logs as a `bootstrap-failed` ledger event. The lane still starts.
 - The son brief and the son skill now say that lanes never run package installs (npm, pnpm, yarn, bun or pip). A lane that adds a package commits `package.json` and the lockfile, then stops with `--status blocked --reason "needs-install: <package>"`. The head re-runs the install with `lanes.py spawn ... --resume` or `head_publish.py bootstrap`.
 - `lanes.py spawn --resume` moves a `blocked` lane back to `starting`, so a lane resumed after a `needs-install` stop can report `pr-open` or `done` instead of being refused an illegal `blocked -> pr-open` move.
+- The lane bootstrap runs the install without the Claude login, any other `CLAUDE_CODE_*` variable or a secret passed through `DTS2_SON_ENV_PASS`, and with package lifecycle scripts off (`--ignore-scripts` for npm, pnpm and bun; `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` for yarn). A lane can edit `package.json` and the head runs the install outside the son sandbox, so a `preinstall` script could otherwise run as the developer. The owner turns scripts back on with `install_scripts: true` in `.claude/dts2-harness.local.md`; the result reports `scripts`.
 
 ## [5.10.14]
 

@@ -367,7 +367,7 @@ class BootstrapTests(unittest.TestCase):
     def test_install_is_idempotent_until_the_lockfile_changes(self) -> None:
         self.assertTrue(self.run_bootstrap()["installed"])
         self.assertFalse(self.run_bootstrap()["installed"])
-        self.assertEqual(self.installs, [["npm", "ci"]])
+        self.assertEqual(self.installs, [["npm", "ci", "--ignore-scripts"]])
         (self.tree / "package-lock.json").write_text('{"changed": true}', encoding="utf-8")
         self.assertTrue(self.run_bootstrap()["installed"])
         self.assertEqual(len(self.installs), 2)
@@ -399,13 +399,61 @@ class BootstrapJsTests(unittest.TestCase):
         host = {"PATH": path if path is not None else f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin"}
         return head_publish.bootstrap_lane(self.repo, self.tree, "20261105-1", "a", host, installer)
 
+    def capture(self) -> tuple[list[Any], Any]:
+        seen: list[Any] = []
+
+        def installer(command: list[str], tree: Path, env: dict[str, str]) -> int:
+            seen.append((command, env))
+            (tree / "node_modules").mkdir(exist_ok=True)
+            return 0
+        return seen, installer
+
+    def test_installer_never_sees_the_claude_login_or_a_passed_secret(self) -> None:
+        (self.tree / "bun.lock").write_text("{}", encoding="utf-8")
+        seen, installer = self.capture()
+        host = {"PATH": "/usr/bin", "HOME": "/tmp", "CLAUDE_CODE_OAUTH_TOKEN": "sk-ant-oat01-x",
+                "CLAUDE_CODE_ENTRYPOINT": "cli", "DTS2_SON_ENV_PASS": "MY_*", "MY_API_TOKEN": "s3cret"}
+        result = head_publish.bootstrap_lane(self.repo, self.tree, "20261105-1", "a", host, installer)
+        self.assertTrue(result["ok"], result)
+        env = seen[0][1]
+        self.assertNotIn("CLAUDE_CODE_OAUTH_TOKEN", env)
+        self.assertNotIn("MY_API_TOKEN", env)
+        self.assertFalse([k for k in env if k.startswith("CLAUDE_CODE_")], env)
+
+    def test_install_scripts_are_off_by_default(self) -> None:
+        for lock, tool in (("bun.lock", "bun"), ("package-lock.json", "npm"), ("pnpm-lock.yaml", "pnpm")):
+            with self.subTest(tool=tool):
+                for old in ("bun.lock", "package-lock.json", "pnpm-lock.yaml"):
+                    (self.tree / old).unlink(missing_ok=True)
+                shutil.rmtree(self.tree / "node_modules", ignore_errors=True)
+                (self.tree / lock).write_text("{}", encoding="utf-8")
+                seen, installer = self.capture()
+                result = self.run_bootstrap(installer=installer)
+                self.assertTrue(result["ok"], result)
+                self.assertEqual(seen[-1][0][0], tool)
+                self.assertIn("--ignore-scripts", seen[-1][0])
+                self.assertEqual(seen[-1][1].get("npm_config_ignore_scripts"), "true")
+                self.assertFalse(result["scripts"])
+
+    def test_owner_setting_turns_install_scripts_back_on(self) -> None:
+        (self.tree / "bun.lock").write_text("{}", encoding="utf-8")
+        local = self.repo / ".claude" / "dts2-harness.local.md"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("---\ninstall_scripts: true\n---\n", encoding="utf-8")
+        seen, installer = self.capture()
+        result = self.run_bootstrap(installer=installer)
+        self.assertTrue(result["ok"], result)
+        self.assertNotIn("--ignore-scripts", seen[-1][0])
+        self.assertNotIn("npm_config_ignore_scripts", seen[-1][1])
+        self.assertTrue(result["scripts"])
+
     def test_bun_lock_installs_with_bun_even_next_to_another_lockfile(self) -> None:
         (self.tree / "bun.lock").write_text("{}", encoding="utf-8")
         (self.tree / "package-lock.json").write_text("{}", encoding="utf-8")
         self.fake("bun")
         result = self.run_bootstrap()
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["installer"], "bun install --frozen-lockfile")
+        self.assertEqual(result["installer"], "bun install --frozen-lockfile --ignore-scripts")
         self.assertTrue(result["node_modules"])
         self.assertTrue((self.tree / "node_modules").is_dir())
 
@@ -413,13 +461,13 @@ class BootstrapJsTests(unittest.TestCase):
         self.fake("npm")
         result = self.run_bootstrap()
         self.assertTrue(result["ok"], result)
-        self.assertEqual(result["installer"], "npm install")
+        self.assertEqual(result["installer"], "npm install --ignore-scripts")
         self.assertTrue((self.tree / "node_modules").is_dir())
 
     def test_package_manager_field_picks_the_tool(self) -> None:
         (self.tree / "package.json").write_text('{"packageManager": "bun@1.2.0"}', encoding="utf-8")
         self.fake("bun")
-        self.assertEqual(self.run_bootstrap()["installer"], "bun install")
+        self.assertEqual(self.run_bootstrap()["installer"], "bun install --ignore-scripts")
 
     def test_installs_again_when_the_mark_matches_but_node_modules_is_gone(self) -> None:
         (self.tree / "bun.lock").write_text("{}", encoding="utf-8")

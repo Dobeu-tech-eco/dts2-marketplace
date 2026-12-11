@@ -352,7 +352,7 @@ class BootstrapOnSpawnTests(SupervisorBase):
         events = [e for e in self.ledger() if e.get("event") == "bootstrap-failed"]
         self.assertEqual(len(events), 1, self.ledger())
         self.assertEqual(events[0]["lane"], "a")
-        self.assertIn("npm ci failed", events[0]["reason"])
+        self.assertIn("npm ci --ignore-scripts failed", events[0]["reason"])
 
 
 class BootstrapJsInstallTests(SupervisorBase):

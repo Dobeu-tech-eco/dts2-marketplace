@@ -34,7 +34,7 @@ from approvals import is_human_approved  # noqa: E402
 from model_call import read_block  # noqa: E402
 from proc import binary  # noqa: E402
 from protected import diff_touches_protected, park_decision  # noqa: E402
-from son_launch import allowed_env  # noqa: E402
+from son_launch import allowed_env, scrub_env  # noqa: E402
 
 TIMEOUT_S: Final[int] = 120
 INSTALL_TIMEOUT_S: Final[int] = 900
@@ -310,6 +310,30 @@ def ledger_missing_secrets(repo: Path, lane: str, names: list[str], today: date 
     return added
 
 
+SCRIPT_FLAG_TOOLS: Final[frozenset[str]] = frozenset({"bun", "npm", "pnpm"})
+INSTALL_SCRIPTS_FIELD: Final[str] = "install_scripts"  # owner opt-in in .claude/dts2-harness.local.md frontmatter
+
+
+def install_scripts_allowed(repo: Path) -> bool:
+    """Package lifecycle scripts run only when the owner set `install_scripts: true`: a lane can edit package.json, and the
+    head runs the install outside the son sandbox."""
+    import settings_cache  # noqa: PLC0415 - keep it out of module load
+    try:
+        value: Any = settings_cache.load(repo)["local"].get(INSTALL_SCRIPTS_FIELD)
+        return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+    except Exception:  # noqa: BLE001 - an unreadable settings file never turns scripts on
+        return False
+
+
+def installer_env(source: dict[str, str], scripts: bool) -> dict[str, str]:
+    """The install runs with no Claude login, no CLAUDE_CODE_* and no owner-passed secret; scripts off unless allowed."""
+    env: dict[str, str] = scrub_env(source, claude=False, no_secrets=True)
+    if not scripts:
+        env["npm_config_ignore_scripts"] = "true"  # npm, pnpm and yarn classic
+        env["YARN_ENABLE_SCRIPTS"] = "false"  # yarn berry
+    return env
+
+
 def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict[str, str] | None = None,
                    installer: Callable[[list[str], Path, dict[str, str]], int] | None = None,
                    runs_dir: Path | None = None) -> dict[str, Any]:
@@ -332,15 +356,19 @@ def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict
     def modules() -> bool:
         return (worktree / NODE_MODULES).is_dir()
 
+    scripts: bool = install_scripts_allowed(repo)
+    if command is not None and not scripts and command[0] in SCRIPT_FLAG_TOOLS:
+        command = [*command, "--ignore-scripts"]
     installer_text: str = " ".join(command) if command else ""
-    result: dict[str, Any] = {"installer": installer_text, "node_modules": modules(), "env_file": str(env_path)}
+    result: dict[str, Any] = {"installer": installer_text, "node_modules": modules(), "env_file": str(env_path),
+                              "scripts": scripts}
     installed: bool = False
     stale: bool = not mark.is_file() or mark.read_text(encoding="utf-8") != stamp_now
     if command is not None and (stale or (js and not modules())):  # the per-lane mark alone is not trusted
         if installer is None and shutil.which(command[0], path=allowed_env(source).get("PATH")) is None:
             return {**result, "ok": False, "missing_secrets": missing,
                     "reason": f"installer not found: {command[0]} (needed for `{installer_text}`)"}
-        code: int = (installer or run_install)(command, worktree, allowed_env(source))
+        code: int = (installer or run_install)(command, worktree, installer_env(source, scripts))
         if code != 0:
             why: str = f"{command[0]} could not start" if code == EXIT_START_FAILED else f"exit {code}"
             return {**result, "ok": False, "reason": f"{installer_text} failed ({why})", "node_modules": modules(),
