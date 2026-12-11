@@ -1,0 +1,58 @@
+{
+  "name": "mistral-vibe",
+  "displayName": "Mistral Vibe",
+  "form": "cli",
+  "rulesFile": "AGENTS.md",
+  "invocation": "live",
+  "command": [
+    "vibe",
+    "--prompt"
+  ],
+  "headlessFlag": null,
+  "roles": [
+    "builder"
+  ],
+  "specialty": "Mistral's terminal coding agent (devstral models), used for headless implementation.",
+  "verified": false,
+  "costTier": 2,
+  "statusCommand": [
+    "vibe",
+    "--version"
+  ],
+  "loginCommand": null,
+  "models": {
+    "frontier": null,
+    "standard": null,
+    "economy": null
+  },
+  "modelsVerified": false,
+  "subscriptionName": "Mistral",
+  "apiKeyEnv": null,
+  "searchPaths": [
+    "~/.local/bin"
+  ],
+  "roleCommands": {
+    "builder": [
+      "vibe",
+      "--prompt",
+      "{prompt}",
+      "--auto-approve"
+    ]
+  },
+  "notes": [
+    "T3 Code agent id acpRegistry_mistral_vibe. Detected by the installed `vibe` CLI (package mistral-vibe); a missing CLI means unavailable (not installed) and never blocks a run.",
+    "Checked 2026-12-10 against https://github.com/mistralai/mistral-vibe (README: binary `vibe`) and https://github.com/mistralai/mistral-vibe/blob/main/docs/programmatic-mode.md: `vibe --prompt` runs headless with `--max-turns`, `--max-price`, `--enabled-tools`, `--output text|json|streaming`, `--agent`; exit 0 finished, 2 infrastructure failure, 3 stopped without finishing. Without `--auto-approve` tool calls that need approval are denied.",
+    "Builder only: the docs define no read-only flag (`--enabled-tools` can restrict tools, but no read-only tool set is documented), so there is no second-opinion seat.",
+    "Unverified: the CLI was never run here, the exact spelling of `--auto-approve` and of the `--version` status command, login, and model ids (null; the devstral model names were not confirmed in the docs read).",
+    "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."
+  ],
+  "effortLevels": [
+    "medium"
+  ],
+  "tokenBurn": {
+    "frontier": 4,
+    "standard": 2,
+    "economy": 1
+  },
+  "leadEligible": false
+}

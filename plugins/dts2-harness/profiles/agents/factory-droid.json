@@ -1,0 +1,77 @@
+{
+  "name": "factory-droid",
+  "displayName": "Factory Droid",
+  "form": "cli",
+  "rulesFile": "AGENTS.md",
+  "invocation": "live",
+  "command": [
+    "droid",
+    "exec"
+  ],
+  "headlessFlag": null,
+  "roles": [
+    "builder",
+    "second-opinion"
+  ],
+  "specialty": "Headless terminal agent for implementation from a prompt file, and read-only second opinions.",
+  "verified": false,
+  "costTier": 2,
+  "statusCommand": [
+    "droid",
+    "--version"
+  ],
+  "loginCommand": null,
+  "models": {
+    "frontier": null,
+    "standard": null,
+    "economy": null
+  },
+  "modelsVerified": false,
+  "subscriptionName": "Factory",
+  "searchPaths": [
+    "~/.local/bin"
+  ],
+  "roleCommands": {
+    "builder": [
+      "droid",
+      "exec",
+      "--auto",
+      "low",
+      "-m",
+      "{model}",
+      "--cwd",
+      "{workspace}",
+      "-f",
+      "{promptFile}"
+    ],
+    "second-opinion": [
+      "droid",
+      "exec",
+      "-m",
+      "{model}",
+      "--cwd",
+      "{workspace}",
+      "-f",
+      "{promptFile}"
+    ]
+  },
+  "notes": [
+    "T3 Code agent id acpRegistry_factory_droid. Detected by the installed `droid` CLI; a missing CLI means unavailable (not installed) and never blocks a run.",
+    "Checked 2026-12-10 against https://docs.factory.com/droid-exec/overview (docs.factory.ai redirects there): `droid exec [options] [prompt]`; prompt from an argument, `-f <file>` or stdin; `--auto low|medium|high` sets autonomy; `-m/--model <id>`; `--cwd <path>`; `-o text|json|...`. Without `--auto` the run is read-only (the second-opinion argv), and an action above the level exits non-zero.",
+    "Builder uses --auto low (file edits only; no installs, no git writes): the lead runs tests and commits.",
+    "Unverified: the CLI was never run here (so verified false), the `--version` status command (a missing binary is detected regardless), login (sign in with the CLI yourself; the harness never runs it), and every model id (null: the CLI default is used; the docs list ids only on the Factory models page).",
+    "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."
+  ],
+  "effortLevels": [
+    "medium"
+  ],
+  "tokenBurn": {
+    "frontier": 4,
+    "standard": 2,
+    "economy": 1
+  },
+  "readOnlyRoles": [
+    "second-opinion"
+  ],
+  "leadEligible": false
+}

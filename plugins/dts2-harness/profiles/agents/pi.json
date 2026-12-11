@@ -1,0 +1,74 @@
+{
+  "name": "pi",
+  "displayName": "Pi",
+  "form": "cli",
+  "rulesFile": "AGENTS.md",
+  "invocation": "live",
+  "command": [
+    "pi",
+    "--print"
+  ],
+  "headlessFlag": null,
+  "roles": [
+    "builder",
+    "second-opinion"
+  ],
+  "specialty": "Minimal terminal coding agent (pi-mono), used for headless implementation and read-only second opinions.",
+  "verified": false,
+  "costTier": 1,
+  "statusCommand": [
+    "pi",
+    "--version"
+  ],
+  "loginCommand": null,
+  "models": {
+    "frontier": null,
+    "standard": null,
+    "economy": null
+  },
+  "modelsVerified": false,
+  "subscriptionName": null,
+  "searchPaths": [
+    "~/.local/bin"
+  ],
+  "roleCommands": {
+    "builder": [
+      "pi",
+      "--print",
+      "--no-session",
+      "--model",
+      "{model}",
+      "{prompt}"
+    ],
+    "second-opinion": [
+      "pi",
+      "--print",
+      "--no-session",
+      "--tools",
+      "read,grep,find,ls",
+      "--no-mcp",
+      "--model",
+      "{model}",
+      "{prompt}"
+    ]
+  },
+  "notes": [
+    "T3 Code agent id pi. Detected by the installed `pi` CLI; a missing CLI means unavailable (not installed) and never blocks a run.",
+    "Checked 2026-12-10 against https://docs.pi.dev/latest/cli: `-p/--print` writes the final answer to stdout and exits; `--model` takes an id, `provider/id` or a fuzzy name; `--provider`; `--no-session`; `-t/--tools <list>` is an allowlist (documented example `pi --tools read,grep,find,ls --print`); `--no-tools`; `-v/--version`. Default tools are read, bash, edit, write.",
+    "The second-opinion argv uses the documented read-only allowlist; the docs define no read-only flag, so this is an allowlist by omission and stays unverified. `--no-mcp` is also from that page.",
+    "Unverified: the CLI was never run here, login (set up a provider in pi yourself), and every model id (null: pi picks the provider that has credentials).",
+    "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."
+  ],
+  "effortLevels": [
+    "medium"
+  ],
+  "tokenBurn": {
+    "frontier": 4,
+    "standard": 2,
+    "economy": 1
+  },
+  "readOnlyRoles": [
+    "second-opinion"
+  ],
+  "leadEligible": false
+}

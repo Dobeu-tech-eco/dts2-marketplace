@@ -167,7 +167,14 @@ def lane_files(lane: dict[str, Any]) -> set[str]:
 
 
 def lane_ids(lane: dict[str, Any]) -> set[str]:
-    groups: dict[str, Any] = lane.get("ids") or {}
+    """The ids a lane reserves. `ids` is {"group": ["id", ...]}, a flat ["id", ...] (one group), or missing/empty."""
+    raw: Any = lane.get("ids")
+    shape: str = f'lane {lane.get("id")}: "ids" must be {{"group": ["id", ...]}} or ["id", ...]'
+    if raw is None or raw == {} or raw == []:
+        return set()
+    groups: Any = {"ids": raw} if isinstance(raw, list) else raw
+    if not isinstance(groups, dict) or not all(isinstance(g, list) or g is None for g in groups.values()):
+        raise LaneError(f"{shape}, got {json.dumps(raw)[:60]}")
     return {str(i) for ids in groups.values() for i in (ids or [])}
 
 

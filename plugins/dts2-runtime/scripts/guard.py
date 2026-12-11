@@ -94,6 +94,17 @@ GH_METHOD_FLAGS: Final[frozenset[str]] = frozenset({"-X", "--method"})
 CONFIG_ESCAPES: Final[tuple[str, ...]] = ("core.hookspath", "git_external_diff")
 INTERPRETERS: Final[frozenset[str]] = frozenset({"python", "python3", "node", "ruby", "perl"})
 INLINE_CODE_FLAGS: Final[frozenset[str]] = frozenset({"-c", "-m", "-e", "--eval", "-E"})
+PLUGIN_ROOT_SPELLINGS: Final[tuple[str, ...]] = ("${CLAUDE_PLUGIN_ROOT}", "$CLAUDE_PLUGIN_ROOT")
+ENV_READER: Final[str] = "print" + "env"
+STARTERS: Final[frozenset[str]] = frozenset({"pwd", "ls", "cat", "echo", ENV_READER})  # the read-only words son_launch.STARTER_ALLOWED lists
+SAFE_ENV_NAME: Final[re.Pattern[str]] = re.compile(
+    r"^(?:CLAUDE_PLUGIN_ROOT|DTS2_(?!PR_)(?![A-Z0-9_]*(?:TOKEN|KEY|SECRET|PASSWORD|CREDENTIAL))[A-Z0-9_]+|HOME|PWD|USER|PATH)$")
+# A `$` in a starter's words: `$(` is left to the substitution check; anything else must be `$NAME` or `${NAME}` with a
+# non-secret name, so an expanded token, `${!PREFIX*}` and `${X:-y}` are refused.
+EXPANSION: Final[re.Pattern[str]] = re.compile(r"\$(?!\()(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))?")
+# The shell expands a glob after the hook has seen the text, so `cat ~/.s?h/id_r[sv]a` would read a key the deny rules name.
+PATH_STARTERS: Final[frozenset[str]] = frozenset({"cat", "ls"})
+SUBSTITUTION_OK: Final[frozenset[str]] = frozenset({"date", "git"})  # allowed inside a starter's `$(...)`
 HARNESS_SCRIPTS: Final[Path] = Path(__file__).resolve().parent  # the installed plugin's own scripts/ (lives under ~/.claude/)
 SAFE_REF: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._/@-]+$")
 SLUG: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")
@@ -591,11 +602,13 @@ def interpreter_script(words: list[str]) -> str | None:
 def is_harness_script(word: str) -> bool:
     """True when `word` is a file directly inside the installed plugin's scripts/ folder. That path sits under
     ~/.claude/plugins/, so without this the `.claude` write rule denied every harness script a son runs (D74)."""
-    if word == "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py":
-        plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
-        if not plugin_root:
-            return False
-        word = str(Path(plugin_root) / "scripts" / "lanes.py")
+    for spelling in PLUGIN_ROOT_SPELLINGS:
+        if word.startswith(spelling + "/scripts/"):
+            plugin_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+            if not plugin_root:
+                return False
+            word = str(Path(plugin_root) / "scripts" / word[len(spelling + "/scripts/"):])
+            break
     try:
         resolved: Path = Path(os.path.expanduser(word)).resolve()
     except (OSError, RuntimeError, ValueError):
@@ -659,6 +672,38 @@ def son_path_denial(tool: str, tool_input: dict[str, Any], command: str, prefix:
     return None
 
 
+def escapes_worktree(target: str) -> bool:
+    """A redirect target outside the lane's own tree: absolute, `~`, a variable, or a `..` step."""
+    return target.startswith(("/", "~", "$")) or ".." in Path(target).parts
+
+
+def starter_denial(command: str) -> str | None:
+    """The allow rules for pwd, ls, cat, echo and the one-variable environment reader are plain globs over the command text, which
+    do not split off a redirect or a substitution. So here: no output redirect that leaves the lane's tree (a relative path
+    stays; /dev/null and descriptors are fine), a substitution holds only starter words, `date` or `git`, and the
+    environment reader names only non-secret variables, never none."""
+    found: bool = False
+    for words, redirects in parts_of(command, 0):
+        if not words or Path(words[0]).name not in STARTERS:
+            continue
+        found = True
+        if any(">" in op and target not in ("/dev/null",) and not target.startswith("&") and escapes_worktree(target)
+               for op, target in redirects):
+            return "a read-only starter (pwd, ls, cat, echo) may not redirect its output outside the lane's tree; use the Write tool"
+        if any(not SAFE_ENV_NAME.match(m.group(1) or m.group(2) or "") for w in words[1:] for m in EXPANSION.finditer(w)):
+            return "a read-only starter may expand only a non-secret variable (CLAUDE_PLUGIN_ROOT, DTS2_* without TOKEN, KEY or SECRET, HOME, PWD, USER, PATH)"
+        if Path(words[0]).name in PATH_STARTERS and any(
+                not w.startswith("-") and (GLOB_CHARS & set(w) or escapes_worktree(w)) for w in words[1:]):
+            return "cat and ls take plain paths inside the lane's tree (no glob, ~, absolute path or ..); use the Read or Glob tool"
+        if Path(words[0]).name == ENV_READER and (len(words) < 2 or not all(SAFE_ENV_NAME.match(w) for w in words[1:])):
+            return "name one non-secret variable; dumping the environment can print secrets"
+    if found:
+        for inner in substitutions(join_continuations(command)):
+            if any(Path(w[0]).name not in STARTERS | SUBSTITUTION_OK for w, _r in parts_of(inner, 1) if w):
+                return "a command substitution inside a read-only starter hides a second command; run one command per call"
+    return None
+
+
 def son_denial(payload: dict[str, Any], prefix: str) -> str | None:
     tool: str = str(payload.get("tool_name", ""))
     tool_input: Any = payload.get("tool_input")
@@ -678,7 +723,7 @@ def son_denial(payload: dict[str, Any], prefix: str) -> str | None:
         reason = son_bash_denial(words, prefix)
         if reason is not None:
             return reason
-    return None
+    return starter_denial(command) if tool == "Bash" else None
 
 
 def grants(cwd: Path, stamp: str = "*") -> list[dict[str, str]]:

@@ -31,7 +31,7 @@ Tasks:
 4. Commit on `{{branch}}` (builder branches merge into it) and stop; the head publishes: it pushes the branch and opens the PR. You never push or open a PR.
 
 ## Heartbeat and phase
-- At every turn boundary: `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py" --runs-dir {{runs_dir}} heartbeat {{stamp}} --lane {{lane}} --epoch {{epoch}}`.
+- At every turn boundary: `python3 -I "{{plugin_root}}/scripts/lanes.py" --runs-dir {{runs_dir}} heartbeat {{stamp}} --lane {{lane}} --epoch {{epoch}}`.
 - Set the phase only through that script, never by writing `status.json`: `--status pr-open` once your last commit is in and you wait for `merge-go.md`, then `--status done`, `--status blocked` or `--status incomplete` (with `--reason "..."`) at the end.
 
 ## Questions
@@ -44,7 +44,14 @@ Write the question to `questions/<n>.md` in the run dir and wait for the head's 
 - Run setup, onboard or `dpp`, start another son, or write `.harness/lessons.md`.
 - Edit outside your file set: stop, log it in `report.md`, and let the head re-plan.
 
-A denial from the sandbox or the deny hook is a park, not something to route around: set `--status incomplete --reason "denied: <what>"` and stop.
+## Commands
+- Run harness scripts exactly as printed here, with the absolute path in double quotes. Another spelling of the path may be refused.
+- Run one command per call: no `&&`, `;` or pipes, no `$(...)`, no redirects. A chain is allowed only when every part is.
+- Read files with the Read tool, find them with Glob and Grep, and write them with Edit or Write. Use `cat`, `ls`, `echo` and `pwd` only for a plain look.
+
+## When a command is denied
+- A denied read-only command (`cat`, `ls`, `echo`, `pwd`, an environment read) is never a reason to park. Do not stop: switch to the Read, Glob or Grep tool and carry on.
+- A denial of anything else from the sandbox or the deny hook is a park, not something to route around: set `--status incomplete --reason "denied: <what>"` and stop.
 
 ## Done
 You are done when your last commit is on the branch with green checks and a passed verifier on HEAD, `report.md` lists what changed, the checkpoints, open items and lessons, and the phase is `done` (after the head merges) or `blocked` with its items named.

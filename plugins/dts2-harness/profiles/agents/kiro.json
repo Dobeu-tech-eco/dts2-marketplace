@@ -1,0 +1,60 @@
+{
+  "name": "kiro",
+  "displayName": "Kiro",
+  "form": "cli",
+  "rulesFile": "AGENTS.md",
+  "invocation": "live",
+  "command": [
+    "kiro-cli",
+    "chat"
+  ],
+  "headlessFlag": null,
+  "roles": [
+    "builder"
+  ],
+  "specialty": "Kiro terminal agent, used for headless implementation.",
+  "verified": false,
+  "costTier": 2,
+  "statusCommand": [
+    "kiro-cli",
+    "--version"
+  ],
+  "loginCommand": null,
+  "models": {
+    "frontier": null,
+    "standard": null,
+    "economy": null
+  },
+  "modelsVerified": false,
+  "subscriptionName": "Kiro",
+  "searchPaths": [
+    "~/.local/bin"
+  ],
+  "roleCommands": {
+    "builder": [
+      "kiro-cli",
+      "chat",
+      "--no-interactive",
+      "--trust-all-tools",
+      "--model",
+      "{model}",
+      "{prompt}"
+    ]
+  },
+  "notes": [
+    "T3 Code agent id kiro. Detected by the installed `kiro-cli` CLI; a missing CLI means unavailable (not installed) and never blocks a run.",
+    "Checked 2026-12-10 against https://kiro.dev/docs/cli/headless/: `kiro-cli chat --no-interactive \"prompt\"` (prompt as argument or stdin); `--trust-all-tools` or `--trust-tools=<ids>` auto-approves tool calls; `--model <id>`; `--effort <level>`; auth by a stored login or the the Kiro API key variable (paid plans); exit 1 for a prompt that does not fit the context window, 4 for an unavailable agent or mode.",
+    "Builder only: `--trust-all-tools` approves shell too, and no read-only tool set is documented, so there is no second-opinion seat. Run it only inside the sandboxed workspace.",
+    "Unverified: the CLI was never run here, the `--version` status command, login (the harness never runs it), and every model id (null).",
+    "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."
+  ],
+  "effortLevels": [
+    "medium"
+  ],
+  "tokenBurn": {
+    "frontier": 4,
+    "standard": 2,
+    "economy": 1
+  },
+  "leadEligible": false
+}
