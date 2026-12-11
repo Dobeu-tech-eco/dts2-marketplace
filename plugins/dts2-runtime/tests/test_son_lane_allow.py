@@ -149,6 +149,13 @@ class LaneHook(unittest.TestCase):
                         "printenv HOME ANTHROPIC_API_KEY", "echo $(printenv)", "echo `id`", "echo $(rm -rf x)", "cat ~/.ssh/id_rsa"):
             self.assertIsNotNone(self.denial(command), command)
 
+    def test_the_hook_refuses_a_starter_that_expands_a_secret_variable(self) -> None:
+        for command in ("echo $CLAUDE_CODE_OAUTH_TOKEN", 'echo "${ANTHROPIC_API_KEY}"', "echo ${!CLAUDE*}", "ls $GH_TOKEN",
+                        "cat ${CLAUDE_CODE_OAUTH_TOKEN:-x}", "echo hi && echo $DTS2_PR_TOKEN"):
+            self.assertIsNotNone(self.denial(command), command)
+        for command in ('echo "$CLAUDE_PLUGIN_ROOT"', "echo ${HOME}/x", "ls $PWD", "echo $DTS2_RUN_STAMP", "echo '$HOME'"):
+            self.assertIsNone(self.denial(command), command)
+
 
 class LaneBrief(unittest.TestCase):
     def test_the_brief_prints_harness_commands_with_the_absolute_plugin_path(self) -> None:
