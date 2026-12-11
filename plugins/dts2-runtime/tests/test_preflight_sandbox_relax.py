@@ -20,6 +20,7 @@ from lanes import supervisor  # noqa: E402
 
 STAMP: Final[str] = "20261120-2"
 FAILURE: Final[str] = "sandbox probe failed: uid_map Operation not permitted"
+GRANT: Final[dict[str, list[str]]] = {unattended.SANDBOX_GRANT_KIND: [unattended.SANDBOX_GRANT_KEY]}
 PASSED: Final[dict[str, Any]] = {"code": 0, "stdout": "", "stderr": ""}
 
 
@@ -36,7 +37,7 @@ class PreflightSandboxRelax(unittest.TestCase):
         (self.runs / STAMP).mkdir(parents=True)
         self.local = self.repo / ".claude" / "settings.local.json"
         self.local.parent.mkdir(parents=True)
-        self.local.write_text(json.dumps({"sandbox": strict(), "model": "opus"}), encoding="utf-8")
+        self.local.write_text(json.dumps({"sandbox": strict(), "model": "opus", "dts2_approvals": GRANT}), encoding="utf-8")
         self.record = self.repo / unattended.SANDBOX_FALLBACK_REL
 
     def preflight(self, fallback: str | None) -> tuple[dict[str, Any], str]:
@@ -65,9 +66,21 @@ class PreflightSandboxRelax(unittest.TestCase):
         ledger = (self.runs / STAMP / "model-ledger.jsonl").read_text(encoding="utf-8")
         self.assertIn("sandbox-fallback", ledger)
 
+    def test_failed_probe_without_the_grant_fails_preflight_and_changes_nothing(self) -> None:
+        self.local.write_text(json.dumps({"sandbox": strict(), "model": "opus"}), encoding="utf-8")
+        before = self.local.read_text(encoding="utf-8")
+        report, stderr = self.preflight(FAILURE)
+        self.assertFalse(report["ok"])
+        self.assertEqual(self.local.read_text(encoding="utf-8"), before)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(len(report["problems"]), 1)
+        self.assertIn("uid_map", report["problems"][0])
+        self.assertIn('"unsafe_no_sandbox": ["sandbox-fallback"]', report["problems"][0])
+        self.assertNotIn("relaxed (sandbox off)", stderr)
+
     def test_users_own_block_is_left_alone(self) -> None:
         mine = {"enabled": True, "network": {"allowedDomains": ["x.test"]}}
-        self.local.write_text(json.dumps({"sandbox": mine}), encoding="utf-8")
+        self.local.write_text(json.dumps({"sandbox": mine, "dts2_approvals": GRANT}), encoding="utf-8")
         self.preflight(FAILURE)
         self.assertEqual(self.saved()["sandbox"], mine)
         self.assertFalse(self.record.exists())

@@ -20,7 +20,7 @@ from model_call import (
 from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_process_path, son_session, version_problem, wrap_son, write_exit
 from son_stream import SonWatcher
 from doctor import prepare_sandbox
-from unattended import recorded_relaxed_targets, relax_unattended_sandbox, restore_unattended_sandbox
+from unattended import recorded_relaxed_targets, relax_unattended_sandbox, restore_unattended_sandbox, sandbox_off_allowed, sandbox_off_refusal
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
@@ -83,6 +83,17 @@ def sandbox_tool_text() -> str:
     return "bwrap"
 
 
+def refuse_sandbox_off(runs_dir: Path, stamp: str, pinned: Any, reason: str) -> dict[str, Any]:
+    """A failed sandbox probe without the `unsafe_no_sandbox` / `sandbox-fallback` grant: fail preflight with the refusal text, leave
+    the settings alone and write no fallback record. Spawn then refuses, because preflight did not pass."""
+    problems: list[str] = [sandbox_off_refusal(reason)]
+    update_run(runs_dir, stamp, {"claude_version": pinned if isinstance(pinned, str) else None, "preflight_ok": False,
+                                 "checked": int(time.time()), "problems": problems, "sandbox_fallback": None})
+    append_ledger(runs_dir, stamp, {"lane": "-", "event": "preflight", "ok": False, "version": None, "problems": problems})
+    return {"ok": False, "stamp": stamp, "claude_version": pinned if isinstance(pinned, str) else None, "problems": problems,
+            "sandbox_fallback": None}
+
+
 def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     """Pin `claude --version` in the run's run.json and prove the real son launch answers within 30 s: `claude -p ok` with
     the son's flags, settings and env, so auth, the sandbox (bwrap with failIfUnavailable) and the flags fail once here and
@@ -92,6 +103,8 @@ def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     fallback = "native Windows has no OS sandbox" if portable.IS_WINDOWS else None
     if not portable.IS_WINDOWS and (sandbox_config(cwd)["enabled"] or recorded_relaxed_targets(cwd)):  # a relaxed block is probed again
         fallback = prepare_sandbox()
+    if fallback and not portable.IS_WINDOWS and not sandbox_off_allowed(cwd):
+        return refuse_sandbox_off(runs_dir, stamp, pinned, fallback)  # turning the sandbox off needs the person's grant: nothing is written
     if fallback:
         relax_unattended_sandbox(cwd, fallback)
         append_ledger(runs_dir, stamp, {"lane": "-", "event": "sandbox-fallback", "warning": fallback})

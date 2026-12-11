@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from typing import Any, Final
 
-from helpers import PLUGIN_ROOT
+from helpers import PLUGIN_ROOT, grant_sandbox_fallback
 
 SCRIPTS: Final[Path] = PLUGIN_ROOT / "scripts"
 LANES: Final[Path] = SCRIPTS / "lanes.py"
@@ -118,6 +118,7 @@ class SupervisorBase(unittest.TestCase):
         self.worktree.mkdir()
         self.state = self.root / "state"
         self.state.mkdir()
+        grant_sandbox_fallback(self.repo)
         (self.root / "claude.py").write_text(FAKE_CLAUDE, encoding="utf-8")
         (self.root / "git.py").write_text(FAKE_GIT, encoding="utf-8")
         self.manifest = self.root / "lanes.json"

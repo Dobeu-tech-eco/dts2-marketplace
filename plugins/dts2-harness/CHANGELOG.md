@@ -19,6 +19,13 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.10.12]
+
+_Released 2026-12-10_
+
+### Fixed
+- Turning the sandbox off now needs the person's consent. When the probe fails, `unattended.py` (`apply --prepare-sandbox` and `ensure-run`) and lane preflight relax the profile only if the standing `unsafe_no_sandbox` approval keyed `sandbox-fallback` is in the repo's `.claude/settings.local.json` (`{"dts2_approvals": {"unsafe_no_sandbox": ["sandbox-fallback"]}}`; only the person writes it). Without it nothing is written: the strict block stays, no `.harness/sandbox-fallback.json` record is made, `ensure-run` and `apply` exit 1 and lane preflight fails, each printing the probe reason and that setting. Native Windows is unchanged, and a passing probe restores the strict block as before.
+
 ## [5.10.11]
 
 _Released 2026-12-10_

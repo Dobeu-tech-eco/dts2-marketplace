@@ -290,6 +290,7 @@ class LeadWiringTests(unittest.TestCase):
             self.assertIn(needle, text)
 
     def test_preflight_end_to_end_reports_each_problem(self) -> None:
+        approve(self.repo, "unsafe_no_sandbox", "sandbox-fallback")
         folder = Path(tempfile.mkdtemp())
         claude = folder / "claude.py"
         claude.write_text(
