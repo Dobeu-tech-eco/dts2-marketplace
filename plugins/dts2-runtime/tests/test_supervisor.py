@@ -355,6 +355,41 @@ class BootstrapOnSpawnTests(SupervisorBase):
         self.assertIn("npm ci failed", events[0]["reason"])
 
 
+class BootstrapJsInstallTests(SupervisorBase):
+    """A bun project gets node_modules at spawn; a missing installer is never reported as ok (fake binaries only)."""
+    def setUp(self) -> None:
+        super().setUp()
+        self.config("budget:\n  max_turns: 7\n")
+        self.preflight()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+
+    def fake(self, name: str) -> None:
+        tool = self.bin / name
+        tool.write_text("#!/bin/sh\necho \"$0 $@\" >> \"$FAKE_DIR/install.log\"\nmkdir -p node_modules\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+    def test_bun_lockfile_lane_ends_up_with_node_modules(self) -> None:
+        (self.worktree / "package.json").write_text("{}", encoding="utf-8")
+        (self.worktree / "bun.lock").write_text("{}", encoding="utf-8")
+        self.fake("bun")
+        result = self.spawn(PATH=self.path)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue((self.worktree / "node_modules").is_dir())
+        self.assertEqual([e for e in self.ledger() if e.get("event") == "bootstrap-failed"], [])
+        self.assertIn("install --frozen-lockfile", (self.state / "install.log").read_text(encoding="utf-8"))
+
+    def test_missing_installer_is_ledgered_as_failed_and_names_the_tool(self) -> None:
+        (self.worktree / "package.json").write_text("{}", encoding="utf-8")
+        (self.worktree / "bun.lockb").write_text("x", encoding="utf-8")
+        result = self.spawn(PATH=f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        self.assertTrue(result["ok"], result)
+        events = [e for e in self.ledger() if e.get("event") == "bootstrap-failed"]
+        self.assertEqual(len(events), 1, self.ledger())
+        self.assertIn("bun", events[0]["reason"])
+
+
 class CapTests(SupervisorBase):
     def setUp(self) -> None:
         super().setUp()
