@@ -7,6 +7,14 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.11.1]
+
+_Released 2026-12-11_
+
+### Fixed
+- The release gate no longer counts `requirements-dev.txt` as a shipped runtime change, so Dependabot dev-dependency pull requests pass without a version bump. Every other file under `plugins/dts2-runtime/` still needs one.
+- The hypothesis dev requirement is raised to `>=6.170.27`.
+
 ## [5.11.0]
 
 _Released 2026-12-11_
