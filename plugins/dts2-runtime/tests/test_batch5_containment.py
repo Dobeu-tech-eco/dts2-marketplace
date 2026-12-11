@@ -447,6 +447,19 @@ class BootstrapJsTests(unittest.TestCase):
         self.assertNotIn("npm_config_ignore_scripts", seen[-1][1])
         self.assertTrue(result["scripts"])
 
+    def test_turning_install_scripts_on_reinstalls_an_already_installed_lane(self) -> None:
+        (self.tree / "bun.lock").write_text("{}", encoding="utf-8")
+        seen, installer = self.capture()
+        self.assertTrue(self.run_bootstrap(installer=installer)["ok"])
+        self.assertIn("--ignore-scripts", seen[-1][0])
+        local = self.repo / ".claude" / "dts2-harness.local.md"
+        local.parent.mkdir(parents=True, exist_ok=True)
+        local.write_text("---\ninstall_scripts: true\n---\n", encoding="utf-8")
+        result = self.run_bootstrap(installer=installer)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(seen), 2, "the scripts policy change must invalidate the install mark")
+        self.assertNotIn("--ignore-scripts", seen[-1][0])
+
     def test_bun_lock_installs_with_bun_even_next_to_another_lockfile(self) -> None:
         (self.tree / "bun.lock").write_text("{}", encoding="utf-8")
         (self.tree / "package-lock.json").write_text("{}", encoding="utf-8")

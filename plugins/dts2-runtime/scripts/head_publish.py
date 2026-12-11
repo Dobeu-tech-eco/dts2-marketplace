@@ -363,7 +363,8 @@ def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict
     result: dict[str, Any] = {"installer": installer_text, "node_modules": modules(), "env_file": str(env_path),
                               "scripts": scripts}
     installed: bool = False
-    stale: bool = not mark.is_file() or mark.read_text(encoding="utf-8") != stamp_now
+    mark_value: str = f"{stamp_now}\nscripts={str(scripts).lower()}"  # a scripts policy change reinstalls
+    stale: bool = not mark.is_file() or mark.read_text(encoding="utf-8") != mark_value
     if command is not None and (stale or (js and not modules())):  # the per-lane mark alone is not trusted
         if installer is None and shutil.which(command[0], path=allowed_env(source).get("PATH")) is None:
             return {**result, "ok": False, "missing_secrets": missing,
@@ -373,7 +374,7 @@ def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict
             why: str = f"{command[0]} could not start" if code == EXIT_START_FAILED else f"exit {code}"
             return {**result, "ok": False, "reason": f"{installer_text} failed ({why})", "node_modules": modules(),
                     "missing_secrets": missing}
-        state_io.atomic_write(mark, stamp_now)
+        state_io.atomic_write(mark, mark_value)
         installed = True
     if js and not installed and not modules():
         return {**result, "ok": False, "missing_secrets": missing,
