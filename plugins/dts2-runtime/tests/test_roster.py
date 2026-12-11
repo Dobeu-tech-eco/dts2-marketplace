@@ -15,7 +15,12 @@ from helpers import PLUGIN_ROOT, isolate_agent_status, run_script
 PROFILE_DIR: Final[Path] = PLUGIN_ROOT / "profiles" / "agents"
 PROFILE_NAMES: Final[tuple[str, ...]] = (
     "claude", "codex", "gemini", "opencode", "copilot", "cursor", "antigravity", "grok", "muse",
+    "factory-droid", "mistral-vibe", "kiro", "pi", "fx",
 )
+T3_NEW: Final[tuple[str, ...]] = ("factory-droid", "mistral-vibe", "kiro", "pi", "fx")
+T3_NEW_CLI: Final[dict[str, str]] = {
+    "factory-droid": "droid", "mistral-vibe": "vibe", "kiro": "kiro-cli", "pi": "pi", "fx": "fx",
+}
 SCHEMA_KEYS: Final[frozenset[str]] = frozenset({
     "name", "displayName", "form", "rulesFile", "invocation", "command",
     "headlessFlag", "roles", "specialty", "verified",
@@ -25,13 +30,14 @@ SCHEMA_KEYS: Final[frozenset[str]] = frozenset({
 OPTIONAL_KEYS: Final[frozenset[str]] = frozenset({
     "roleCommands", "notes", "stdin", "fallback", "env",
     "tierEffort", "modelEfforts", "explicitOnlyEfforts", "defaultModel", "councilModels",
-    "budgetFlag", "readOnlyCommand", "readOnlyRoles",
+    "budgetFlag", "readOnlyCommand", "readOnlyRoles", "leadEligible",
 })
 VERIFIED: Final[frozenset[str]] = frozenset({"claude", "codex", "opencode"})
 VERIFIED_MODELS: Final[frozenset[str]] = frozenset({"claude", "codex"})
 COST_TIERS: Final[dict[str, int]] = {
     "claude": 3, "codex": 2, "gemini": 1, "opencode": 1,
     "copilot": 2, "cursor": 2, "antigravity": 2, "grok": 2, "muse": 2,
+    "factory-droid": 2, "mistral-vibe": 2, "kiro": 2, "pi": 1, "fx": 2,
 }
 MODEL_TIERS: Final[tuple[str, ...]] = ("frontier", "standard", "economy")
 LIVE_AGENTS: Final[frozenset[str]] = frozenset({
@@ -115,6 +121,8 @@ class ProfileExtensionTests(unittest.TestCase):
             "gemini": ["agy", "--version"], "opencode": ["opencode", "--version"],
             "copilot": ["gh", "auth", "status"], "grok": ["grok", "version"],
             "muse": ["muse", "--version"], "cursor": None, "antigravity": None,
+            "factory-droid": ["droid", "--version"], "mistral-vibe": ["vibe", "--version"],
+            "kiro": ["kiro-cli", "--version"], "pi": ["pi", "--version"], "fx": ["fx", "--version"],
         }
         for name, command in expected.items():
             data: dict[str, Any] = json.loads((PROFILE_DIR / f"{name}.json").read_text())
@@ -125,6 +133,7 @@ class ProfileExtensionTests(unittest.TestCase):
             "claude": ["claude", "auth", "status"], "codex": ["codex", "login", "status"],
             "copilot": ["gh", "auth", "status"], "gemini": None, "grok": None,
             "opencode": None, "cursor": None, "antigravity": None, "muse": None,
+            **{name: None for name in T3_NEW},
         }
         for name, command in expected.items():
             data: dict[str, Any] = json.loads((PROFILE_DIR / f"{name}.json").read_text())
@@ -254,6 +263,70 @@ class ProfileExtensionTests(unittest.TestCase):
         self.assertEqual(owners, ["gemini"])
         antigravity: dict[str, Any] = json.loads((PROFILE_DIR / "antigravity.json").read_text())
         self.assertIn("gemini profile", " ".join(antigravity["notes"]))
+
+
+class T3AgentTests(unittest.TestCase):
+    def setUp(self) -> None:
+        isolate_agent_status(self)
+
+    def test_new_profiles_load_and_validate(self) -> None:
+        listed: list[dict[str, Any]] = json.loads(raw_run("list", "--json", "--config", write_config("roster:\n")).stdout)
+        self.assertTrue(set(T3_NEW) <= {row["name"] for row in listed})
+        for name in T3_NEW:
+            data: dict[str, Any] = json.loads((PROFILE_DIR / f"{name}.json").read_text())
+            self.assertEqual(data["command"][0], T3_NEW_CLI[name], name)
+            self.assertIs(data["verified"], False, name)
+            self.assertIs(data["modelsVerified"], False, name)
+            self.assertEqual(set(data["models"]), set(MODEL_TIERS), name)
+            self.assertTrue(any("Checked 2026-12-10" in n and "http" in n for n in data["notes"]), name)
+            self.assertTrue(any("Unverified" in n for n in data["notes"]), name)
+
+    def test_none_is_lead_eligible(self) -> None:
+        for name in T3_NEW:
+            data: dict[str, Any] = json.loads((PROFILE_DIR / f"{name}.json").read_text())
+            self.assertFalse({"lead", "signoff", "sign-off", "verifier"} & set(data["roles"]), name)
+            self.assertFalse(set(data["roles"]) - {"builder", "second-opinion"}, name)
+            self.assertIs(data["leadEligible"], False, name)
+        from profiles import Profiles
+        self.assertFalse(set(T3_NEW) & set(Profiles.load(PROFILE_DIR).lead_eligible()))
+
+    def test_read_only_roles_are_documented_ones(self) -> None:
+        for name in T3_NEW:
+            data: dict[str, Any] = json.loads((PROFILE_DIR / f"{name}.json").read_text())
+            if "second-opinion" not in data["roles"]:
+                self.assertNotIn("readOnlyRoles", data, name)
+                continue
+            self.assertEqual(data["readOnlyRoles"], ["second-opinion"], name)
+            self.assertNotIn("--auto", data["roleCommands"]["second-opinion"], name)
+
+    def test_missing_cli_is_unavailable_and_does_not_block(self) -> None:
+        roster: str = "roster:\n  - name: codex\n" + "".join(f"  - name: {n}\n" for n in T3_NEW)
+        data: dict[str, Any] = probe(roster, fake_bin(["codex"]))
+        self.assertEqual(data["usable"], ["codex"])
+        self.assertEqual({d["name"] for d in data["dropped"]}, set(T3_NEW))
+        for dropped in data["dropped"]:
+            self.assertEqual(dropped["reason"], "not installed")
+        detected: dict[str, Any] = json.loads(raw_run("detect", "--project", tempfile.mkdtemp(),
+                                                      env=isolated_env(fake_bin(["codex"]))).stdout)
+        self.assertFalse(set(T3_NEW) & set(detected["installed"]))
+
+    def test_installed_cli_is_usable_not_lead(self) -> None:
+        data: dict[str, Any] = probe("roster:\n  - name: pi\n", fake_bin(["pi"]))
+        self.assertEqual(data["usable"], ["pi"])
+        self.assertNotIn("lead", data["agents"]["pi"]["roles"])
+
+    def test_t3_ids_map_to_profiles(self) -> None:
+        table: dict[str, Any] = json.loads(raw_run("t3").stdout)
+        for ids in table.values():
+            for name in ids:
+                self.assertTrue((PROFILE_DIR / f"{name}.json").exists(), name)
+        self.assertEqual(table["acpRegistry_factory_droid"], ["factory-droid"])
+        self.assertEqual(table["acpRegistry_mistral_vibe"], ["mistral-vibe"])
+        self.assertEqual(table["antigravity"], ["antigravity", "gemini"])
+        self.assertEqual(table["acpRegistry_muse_code"], ["muse"])
+        self.assertEqual(json.loads(raw_run("t3", "--agent", "antigravity-someone").stdout),
+                         {"antigravity-someone": ["antigravity", "gemini"]})
+        self.assertEqual(json.loads(raw_run("t3", "--agent", "nope").stdout), {"nope": []})
 
 
 class ModelTests(unittest.TestCase):

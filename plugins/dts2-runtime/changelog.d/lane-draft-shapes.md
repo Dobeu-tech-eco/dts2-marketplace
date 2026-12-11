@@ -1,0 +1,2 @@
+### Fixed
+- `lanes.py plan` accepts a draft written as a bare JSON array of lanes (it is read as `{"lanes": [...]}`), and a lane whose `"ids"` is a flat list (`"ids": ["0122"]`, read as one group). Any other `"ids"` type, or a draft that is neither shape, now ends in a clear error that names the lane and the expected shape instead of a traceback. The dpp skill shows an example draft with `"ids": {"migration": ["0122"]}`.

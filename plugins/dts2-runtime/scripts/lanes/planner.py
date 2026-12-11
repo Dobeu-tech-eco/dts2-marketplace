@@ -5,17 +5,17 @@ import json
 import re
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 from model_call import (
     read_budget, read_supervisor,
 )
 from proc import fallback_flags, wrap_son
-from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, launch_flags, son_env
+from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, builders_dir, launch_flags, son_env
 from state_io import RUNS_REL
 
 from .integration import shared_patterns
-from .common import DEFAULT_BURN, DEFAULT_PERMISSION_MODE, DEFAULT_TIER, FRONTMATTER_FENCE, KIND_MAX, LEASE_NAME, LaneError, NONE_FOUND, PERMISSION_FIELD, PLUGIN_ROOT, PROFILE_PATH, SETTINGS_FILE, SON_SKILL, SOURCE_DELEGATION, binary, find_lane, lease_live, norm, son_model
+from .common import DEFAULT_BURN, DEFAULT_PERMISSION_MODE, DEFAULT_TIER, FRONTMATTER_FENCE, KIND_MAX, LEASE_NAME, LaneError, NONE_FOUND, PERMISSION_FIELD, PLUGIN_ROOT, PROFILE_PATH, SEND_BACK_NAME, SETTINGS_FILE, SON_SKILL, SOURCE_DELEGATION, binary, find_lane, lease_live, norm, son_model
 from .conflicts import assess, external_sources
 from .gitrefs import gh_down
 from .leases import held_items, lease_epoch, read_lease
@@ -53,9 +53,54 @@ def cap_flags(cwd: Path, remaining_usd: float | None, session: str | None) -> li
     return flags
 
 
+SEND_BACK_NUMBER: Final[re.Pattern[str]] = re.compile(r"^send-back-(\d+)\.(?:md|json)$")
+
+
+def latest_send_back(lane_dir: Path) -> tuple[Path | None, str | None]:
+    """(newest send-back .md, None); (None, None) when the lane has none; (None, detail) when the newest number's .md is
+    missing, empty or unreadable (its .json is there, so the head did send it back and the son must not resume blind)."""
+    numbers: set[int] = set()
+    if lane_dir.is_dir():
+        for entry in lane_dir.iterdir():
+            match = SEND_BACK_NUMBER.match(entry.name)
+            if match:
+                numbers.add(int(match.group(1)))
+    if not numbers:
+        return None, None
+    path: Path = lane_dir / SEND_BACK_NAME.format(n=max(numbers))
+    try:
+        body: str = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return None, f"send-back {path.as_posix()} is missing or unreadable: {exc}"
+    if not body.strip():
+        return None, f"send-back {path.as_posix()} is empty"
+    return path, None
+
+
+def send_back_number(path: Path) -> int:
+    match = SEND_BACK_NUMBER.match(path.name)
+    return int(match.group(1)) if match else 0
+
+
+def son_prompt(manifest: dict[str, Any], lane_id: str, run_root: Path, cwd: Path, send_back: Path | None = None) -> str:
+    """The son's launch prompt: the skill line (first token, parsed elsewhere) plus every path it needs, absolute. Under dontAsk a
+    Bash command that expands a shell variable is refused, so the son must never have to look a path up through one."""
+    stamp: str = str(manifest["stamp"])
+    lane_dir: Path = run_root / stamp / lane_id
+    resume: str = (f"Resume: the head sent you back. Read {send_back.as_posix()} before anything else; it overrides your "
+                   "earlier plan. Do not retry the step it names.\n") if send_back is not None else ""
+    return (f"{SON_SKILL} {stamp}/{lane_id}\n"
+            f"{resume}"
+            f"Read your brief at {(lane_dir / 'brief.md').as_posix()} first.\n"
+            f"Run dir: {lane_dir.as_posix()}\n"
+            f"Plugin root: {PLUGIN_ROOT.as_posix()}\n"
+            f"Builders dir: {builders_dir(cwd, lane_id).as_posix()}\n"
+            "Use these absolute paths. Never expand a shell variable in a command: the sandbox refuses any command that does.")
+
+
 def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Path,
                 remaining_usd: float | None = None, session: str | None = None, lane_dir: Path | None = None, *,
-                runs_dir: Path | None = None) -> dict[str, Any]:
+                runs_dir: Path | None = None, send_back: Path | None = None) -> dict[str, Any]:
     """The headless command for one son: claude -p inside the lane's worktree, with the budget caps and fallback chain, on the
     `son_model` setting. With `lane_dir` the argv is wrapped by proc.wrap_son (session id, stream-json, son.json)."""
     lane: dict[str, Any] = find_lane(manifest, lane_id)
@@ -67,7 +112,7 @@ def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Pat
     except ValueError as exc:
         raise LaneError(str(exc)) from exc
     argv: list[str] = binary("DTS2_CLAUDE_BIN", "claude") + [
-        "-p", f"{SON_SKILL} {manifest['stamp']}/{lane['id']}",
+        "-p", son_prompt(manifest, str(lane["id"]), run_root, cwd, send_back),
         *flags,
         "--model", son_model(cwd), "--plugin-dir", str(PLUGIN_ROOT),
         *cap_flags(cwd, remaining_usd, session),
@@ -80,14 +125,19 @@ def son_command(manifest: dict[str, Any], lane_id: str, worktree: Path, cwd: Pat
                     SON_LEASE_EPOCH: str(lease_epoch(lease))}}
 
 
+DRAFT_SHAPE: Final[str] = '{"lanes": [{"id", "item", "files", "ids", "depends_on", "tier"}]}'
+
+
 def load_draft(path: Path) -> dict[str, Any]:
     """A draft manifest for plan: same shape as load_manifest, but plan applies the lane cap itself."""
     try:
         data: Any = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise LaneError(f"cannot read draft {path}: {exc}") from exc
+    if isinstance(data, list) and data and all(isinstance(x, dict) for x in data):
+        data = {"lanes": data}
     if not isinstance(data, dict) or not isinstance(data.get("lanes"), list) or not data["lanes"]:
-        raise LaneError("draft has no lanes")
+        raise LaneError(f"draft has no lanes; expected {DRAFT_SHAPE} or a bare array of lane objects")
     return data
 
 

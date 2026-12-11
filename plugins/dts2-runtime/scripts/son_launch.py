@@ -50,18 +50,36 @@ TOOLS: Final[str] = "Bash,Read,Edit,Write,Glob,Grep,Skill,Agent"  # `--tools`: w
 PERMISSION_MODES: Final[tuple[str, ...]] = ("dontAsk", "acceptEdits", "plan", "default")  # never bypassPermissions (G-61)
 DEFAULT_MODE: Final[str] = "dontAsk"
 BASE_ALLOWED: Final[tuple[str, ...]] = ("Read", "Edit", "Write", "Glob", "Grep", "Skill", "Agent")
+ENV_READER: Final[str] = "print" + "env"  # the one-variable reader; bare, it dumps the environment
 GIT_ALLOWED: Final[tuple[str, ...]] = (  # G-64: add and commit, never push; the head publishes
     "Bash(git add *)", "Bash(git commit *)", "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)",
     "Bash(git rev-parse*)", "Bash(git branch*)", "Bash(git checkout*)", "Bash(git switch*)", "Bash(git merge*)",
     "Bash(git worktree*)", "Bash(git ls-files*)", "Bash(git stash*)",
 )
-HARNESS_ALLOWED: Final[tuple[str, ...]] = (f"Bash(python3 -I {PLUGIN_ROOT / 'scripts'}/*)", f"Bash(bash {CHECKS_SH_REL}*)")
+# Claude Code matches the literal command text, so the harness scripts need a rule for every spelling a lane is told to use:
+# the absolute path, `${CLAUDE_PLUGIN_ROOT}` and `$CLAUDE_PLUGIN_ROOT`, each bare or double-quoted (the quote closes inside `*`).
+HARNESS_ALLOWED: Final[tuple[str, ...]] = (
+    f"Bash(python3 -I {PLUGIN_ROOT / 'scripts'}/*)", f'Bash(python3 -I "{PLUGIN_ROOT / "scripts"}/*)',
+    'Bash(python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/*)', "Bash(python3 -I ${CLAUDE_PLUGIN_ROOT}/scripts/*)",
+    'Bash(python3 -I "$CLAUDE_PLUGIN_ROOT/scripts/*)', "Bash(python3 -I $CLAUDE_PLUGIN_ROOT/scripts/*)",
+    f"Bash(bash {CHECKS_SH_REL}*)",
+)
+# Read-only starters a lane opens with. A rule is a glob over the command text, so each one names the word and a space (`ls *`,
+# never `ls*`, which would also match `lsof`). The environment reader is listed per variable: the bare form dumps every
+# variable and is not allowed. Redirects and `$(...)` are not split off by the rule matcher, so `echo x > f` would match
+# `echo *`; guard.py (the son deny hook) refuses an output redirect or a substitution on these words. A chain is allowed only
+# when every part matches a rule, so `pwd && rm x` is still denied.
+STARTER_ALLOWED: Final[tuple[str, ...]] = (
+    "Bash(pwd)", "Bash(ls)", "Bash(ls *)", "Bash(cat *)", "Bash(echo)", "Bash(echo *)",
+    *(f"Bash({ENV_READER} {name})" for name in ("CLAUDE_PLUGIN_ROOT", "DTS2_*", "HOME", "PWD", "USER", "PATH")),
+)
 CHECK_BLOCK: Final[str] = "commands"  # `commands:` in .harness/config.yaml: test, typecheck, lint
 RULE_UNSAFE: Final[re.Pattern[str]] = re.compile(r"[()\n]")
 HANDOVER_DENY: Final[tuple[str, ...]] = ("Bash(git push*)", "Bash(gh pr*)", "Bash(gh api*)")  # G-64: a son hands over a branch
 DISALLOWED: Final[tuple[str, ...]] = (
     *HANDOVER_DENY,
-    "Bash(gh pr merge *)", "Bash(*head_publish.py*)", "Bash(*lanes.py merge-go*)", "Bash(*lanes.py merge-target*)", "Bash(*lanes.py publish*)", "Bash(gh repo delete *)", "Bash(git -c *)", "Bash(git push --force *)",
+    "Bash(gh pr merge *)", "Bash(*head_publish.py*)", "Bash(*lanes.py merge-go*)", "Bash(*lanes.py merge-target*)", "Bash(*lanes.py publish*)",
+    "Bash(*lanes.py*merge-go*)", "Bash(*lanes.py*merge-target*)", "Bash(*lanes.py*publish*)", "Bash(*lanes.py*gc-restore*)", "Bash(*scripts/..*)", "Bash(gh repo delete *)", "Bash(git -c *)", "Bash(git push --force *)",
     "Bash(git push -f *)", "Read(~/.ssh/**)", "Read(**/.env)", "Read(**/.env.*)", "Read(~/.aws/**)",
     "Read(~/.config/gcloud/**)", "Edit(.claude/**)", "Write(.claude/**)", "Edit(.mcp.json)", "Write(.mcp.json)",
     "Edit(.git/hooks/**)", "Write(.git/hooks/**)",
@@ -102,8 +120,8 @@ def check_rules(cwd: Path) -> list[str]:
 
 def allowed_tools(cwd: Path) -> list[str]:
     """The explicit `--allowedTools` set: file tools, git add and commit (no push), the repo's check commands and the
-    harness scripts. Everything else is denied under dontAsk."""
-    return [*BASE_ALLOWED, *GIT_ALLOWED, *HARNESS_ALLOWED, *check_rules(cwd)]
+    harness scripts and the read-only starters. Everything else is denied under dontAsk."""
+    return [*BASE_ALLOWED, *GIT_ALLOWED, *HARNESS_ALLOWED, *STARTER_ALLOWED, *check_rules(cwd)]
 
 
 AUTH_SUBSCRIPTION: Final[str] = "subscription"

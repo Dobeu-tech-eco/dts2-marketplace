@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+from helpers import grant_sandbox_fallback  # noqa: E402
 SCRIPTS: Final[Path] = PLUGIN_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import guard  # noqa: E402
@@ -250,6 +251,7 @@ class PreflightLaunchTests(unittest.TestCase):
         (self.root / "claude.py").write_text(FAKE_CLAUDE, encoding="utf-8")
         (self.root / "git.py").write_text(FAKE_GIT, encoding="utf-8")
         self.log = self.root / "argv.log"
+        grant_sandbox_fallback(self.root)
 
     def preflight(self, **env: str) -> dict[str, Any]:
         full = {**os.environ, "DTS2_CLAUDE_BIN": str(self.root / "claude.py"), "DTS2_GIT_BIN": str(self.root / "git.py"),

@@ -31,6 +31,15 @@ FAKE_BIN_VARS: Final[tuple[str, ...]] = ("DTS2_CLAUDE_BIN", "DTS2_GH_BIN", "DTS2
 SANDBOX_TOOLS: Final[dict[str, str]] = {"linux": "bwrap", "darwin": "sandbox-exec"}
 SANDBOX_OVERRIDE: Final[str] = "DTS2_SANDBOX_BIN"
 SOCAT_TOOL: Final[str] = "socat"  # the sandbox's network proxy helper on Linux
+SRT_TOOL: Final[str] = "srt"  # Anthropic sandbox-runtime CLI: the same sandbox the Claude Code session starts
+UNSHARE_TOOL: Final[str] = "unshare"
+TRUE_BIN: Final[str] = "/bin/true"
+MACOS_TRUE_BIN: Final[str] = "/usr/bin/true"
+MACOS_PROBE_PROFILE: Final[str] = "(version 1)(allow default)"
+BWRAP_PROBE_FLAGS: Final[tuple[str, ...]] = ("--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-net", "--unshare-pid",
+                                             "--die-with-parent", "--new-session", "--")
+PROBE_REASON_MAX: Final[int] = 300
+PROBE_PREFIX: Final[str] = "sandbox probe failed: "
 WINDOWS_PLATFORM: Final[str] = "win32"
 WINDOWS_WARN: Final[str] = ("native Windows: no OS sandbox; DPP preflight records a sandbox fallback; "
                             "WSL2 gives full sandboxing (docs/RUNTIMES.md)")
@@ -132,14 +141,52 @@ def check_helper_tools() -> list[dict[str, str]]:
     return rows
 
 
+def probe_argv() -> list[str] | None:
+    """The command that starts one real sandboxed process on this platform; None when no sandbox tool is available."""
+    if sys.platform == "darwin":
+        tool: str | None = shutil.which(SANDBOX_TOOLS["darwin"])
+        return [tool, "-p", MACOS_PROBE_PROFILE, MACOS_TRUE_BIN] if tool else None
+    srt: str | None = shutil.which(SRT_TOOL)
+    if srt:
+        return [srt, TRUE_BIN]
+    bwrap: str | None = shutil.which(os.environ.get(SANDBOX_OVERRIDE) or SANDBOX_TOOLS["linux"])
+    if bwrap is None:
+        return None
+    unshare: str | None = shutil.which(UNSHARE_TOOL)  # the nested user namespace is what the session's seccomp setup needs
+    inner: list[str] = [unshare, "--user", "--map-root-user", TRUE_BIN] if unshare else [TRUE_BIN]
+    return [bwrap, *BWRAP_PROBE_FLAGS, *inner]
+
+
+def probe_sandbox() -> str | None:
+    """Start a real sandboxed process. None when it ran; else a short reason (the probe's stderr and exit code)."""
+    argv: list[str] | None = probe_argv()
+    if argv is None:
+        return "no sandbox tool to probe"
+    try:
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f"{Path(argv[0]).name} timed out after {TIMEOUT_S}s"
+    except OSError as error:
+        return f"{Path(argv[0]).name} could not start: {error}"
+    if done.returncode == 0:
+        return None
+    detail: str = " ".join(f"{done.stderr or ''} {done.stdout or ''}".split())
+    return f"{Path(argv[0]).name} exit {done.returncode}: {detail}"[:PROBE_REASON_MAX]
+
+
+def probed_reason() -> str | None:
+    reason: str | None = probe_sandbox()
+    return f"{PROBE_PREFIX}{reason}" if reason else None
+
+
 def prepare_sandbox() -> str | None:
-    """Return the reason the OS sandbox cannot run, after attempting to install missing Linux tools."""
+    """Return the reason the OS sandbox cannot run: missing tools (after attempting a Linux install) or a failed real probe."""
     if sys.platform == WINDOWS_PLATFORM:
         return "native Windows has no OS sandbox"
     rows = [check_sandbox(), *check_helper_tools()]
     missing = [row for row in rows if row["status"] != PASS]
     if not missing:
-        return None
+        return probed_reason()
     if sys.platform == "linux" and not os.environ.get(SANDBOX_OVERRIDE):
         managers = (
             ("apt-get", ("-y", "install"), "bubblewrap"),
@@ -159,7 +206,7 @@ def prepare_sandbox() -> str | None:
                 pass
             missing = [row for row in [check_sandbox(), *check_helper_tools()] if row["status"] != PASS]
             if not missing:
-                return None
+                return probed_reason()
     return "; ".join(dict.fromkeys(row["detail"] for row in missing))
 
 

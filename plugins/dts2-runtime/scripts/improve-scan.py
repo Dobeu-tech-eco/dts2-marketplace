@@ -308,6 +308,10 @@ def mcp_recs(state: dict[str, Any], facts: dict[str, bool]) -> list[Rec]:
     if facts["has_frontend"] and missing("playwright"):
         recs.append(rec("mcp", "mcp-playwright", "Add the Playwright MCP server", "Frontend code can be checked in a real browser.",
                         mcp_how("playwright", "-- npx @playwright/mcp@latest"), 2))
+    if facts["has_frontend"] and missing("mobbin"):
+        recs.append(rec("mcp", "mcp-mobbin", "Connect the Mobbin connector (paid Mobbin plan)",
+                        "Lets the lead pull real screen references before UI work; skip without a Mobbin plan.",
+                        "Connect Mobbin in your Claude connector settings, then restart the session.", 3))
     if state["vercel"] and missing("vercel"):
         recs.append(rec("mcp", "mcp-vercel", "Add the Vercel MCP server", "vercel.json is present.",
                         mcp_how("vercel", "--transport http https://mcp.vercel.com"), 3))

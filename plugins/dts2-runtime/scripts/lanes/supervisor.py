@@ -20,15 +20,15 @@ from model_call import (
 from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_process_path, son_session, version_problem, wrap_son, write_exit
 from son_stream import SonWatcher
 from doctor import prepare_sandbox
-from unattended import omit_unattended_sandbox
+from unattended import recorded_relaxed_targets, relax_unattended_sandbox, restore_unattended_sandbox, sandbox_off_allowed, sandbox_off_refusal
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
-from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_RUNNING, REASON_SANDBOX, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
+from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_RUNNING, REASON_SANDBOX, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
 from .leases import gc_leases
 from .merge import inside_son, son_refusal
 from .phases import flush_son_transitions, status_for_write, transition
-from .planner import read_setting, son_command
+from .planner import latest_send_back, read_setting, send_back_number, son_command
 from .records import append_ledger, flush_head_events, lane_lock, ledger_emitter, merge_json, read_json_object, record_head_event
 from .runrecord import read_run, update_run
 from .runstate import attempt_usages, budget_refusal, lane_alive, pid_alive, read_status_files, record_attempts, record_unreported, release_share, reserve_share, spend_state, start_clock
@@ -83,6 +83,17 @@ def sandbox_tool_text() -> str:
     return "bwrap"
 
 
+def refuse_sandbox_off(runs_dir: Path, stamp: str, pinned: Any, reason: str) -> dict[str, Any]:
+    """A failed sandbox probe without the `unsafe_no_sandbox` / `sandbox-fallback` grant: fail preflight with the refusal text, leave
+    the settings alone and write no fallback record. Spawn then refuses, because preflight did not pass."""
+    problems: list[str] = [sandbox_off_refusal(reason)]
+    update_run(runs_dir, stamp, {"claude_version": pinned if isinstance(pinned, str) else None, "preflight_ok": False,
+                                 "checked": int(time.time()), "problems": problems, "sandbox_fallback": None})
+    append_ledger(runs_dir, stamp, {"lane": "-", "event": "preflight", "ok": False, "version": None, "problems": problems})
+    return {"ok": False, "stamp": stamp, "claude_version": pinned if isinstance(pinned, str) else None, "problems": problems,
+            "sandbox_fallback": None}
+
+
 def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     """Pin `claude --version` in the run's run.json and prove the real son launch answers within 30 s: `claude -p ok` with
     the son's flags, settings and env, so auth, the sandbox (bwrap with failIfUnavailable) and the flags fail once here and
@@ -90,12 +101,16 @@ def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     Fails closed: spawn refuses without a passing preflight."""
     pinned: Any = read_run(runs_dir, stamp).claude_version
     fallback = "native Windows has no OS sandbox" if portable.IS_WINDOWS else None
-    if not portable.IS_WINDOWS and sandbox_config(cwd)["enabled"]:
+    if not portable.IS_WINDOWS and (sandbox_config(cwd)["enabled"] or recorded_relaxed_targets(cwd)):  # a relaxed block is probed again
         fallback = prepare_sandbox()
+    if fallback and not portable.IS_WINDOWS and not sandbox_off_allowed(cwd):
+        return refuse_sandbox_off(runs_dir, stamp, pinned, fallback)  # turning the sandbox off needs the person's grant: nothing is written
     if fallback:
-        omit_unattended_sandbox(cwd)
+        relax_unattended_sandbox(cwd, fallback)
         append_ledger(runs_dir, stamp, {"lane": "-", "event": "sandbox-fallback", "warning": fallback})
-        print(f"warning: OS sandbox omitted: {fallback}", file=sys.stderr)
+        print(f"warning: OS sandbox relaxed (sandbox off): {fallback}", file=sys.stderr)
+    elif not portable.IS_WINDOWS:
+        restore_unattended_sandbox(cwd)
     version: str | None = claude_version(cwd)
     emit = ledger_emitter(runs_dir, stamp, "-")
     probe: dict[str, Any] = {"stamp": stamp, "lanes": [{"id": "preflight"}]}
@@ -306,9 +321,13 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     if resume and not (isinstance(session, str) and session):
         park(runs_dir, stamp, lane_id, REASON_ERROR, "no session_id in status.json to resume")
         return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": "no session_id to resume"}
+    send_back, send_back_error = latest_send_back(runs_dir.resolve() / stamp / lane_id) if resume else (None, None)
+    if send_back_error is not None:
+        return refuse_resume(runs_dir, stamp, lane_id, send_back_error)
     start_clock(runs_dir, stamp)
     gc_pause(runs_dir, stamp, cwd)
     prepare_lane(cwd, stamp, lane_id, runs_dir=runs_dir)
+    bootstrap_for_son(cwd, worktree, stamp, lane_id, runs_dir)
     if resume:
         gc_leases(runs_dir, int(time.time()))  # a crashed run's expired lease must not block the resumed one
     share, no_share = reserve_share(runs_dir, stamp, cwd, manifest, lane_id)
@@ -321,9 +340,16 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     emit = ledger_emitter(runs_dir, stamp, lane_id, defer_on_failure=True)
     lane_dir: Path = status_path.parent
     try:
-        command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir)
+        command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir,
+                                              send_back=send_back)
+        if send_back is not None:
+            undelivered: str | None = record_send_back(command, send_back, runs_dir, stamp, lane_id, status_path)
+            if undelivered is not None:
+                return refuse_resume(runs_dir, stamp, lane_id, undelivered)
         merge_json(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time())})
-        if read_json_object(status_path).get("status") not in SETTLED_PHASES:
+        phase: Any = read_json_object(status_path).get("status")
+        # A resumed blocked lane (e.g. after a needs-install stop) restarts, so its son can report pr-open or done.
+        if phase not in SETTLED_PHASES or (resume and phase == PHASE_BLOCKED):
             transition(runs_dir, stamp, lane_id, PHASE_STARTING)
         argv, env, watcher = prepare_son(command, lane_dir, status_path, cwd, resume, emit)
         agent: str | None = agent_of(env, argv)
@@ -337,6 +363,40 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, cwd, agent)
     finally:
         release_share(runs_dir, stamp, lane_id)
+
+
+def refuse_resume(runs_dir: Path, stamp: str, lane_id: str, detail: str) -> dict[str, Any]:
+    """A resume that cannot deliver the head's send-back parks the lane instead of launching a son that repeats its failure."""
+    park(runs_dir, stamp, lane_id, REASON_ERROR, detail)
+    return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": detail}
+
+
+def record_send_back(command: dict[str, Any], send_back: Path, runs_dir: Path, stamp: str, lane_id: str,
+                     status_path: Path) -> str | None:
+    """None once the send-back path is in the son's `-p` prompt (recorded in status.json and the ledger); else the failure."""
+    argv: list[str] = command["argv"]
+    index: int | None = option_index(argv, "-p")
+    prompt: Any = argv[index + 1] if index is not None and index + 1 < len(argv) else None
+    if not (isinstance(prompt, str) and send_back.as_posix() in prompt):
+        return f"send-back {send_back.as_posix()} is not in the resumed son's prompt"
+    number: int = send_back_number(send_back)
+    merge_json(status_path, {"send_back_delivered": number})
+    append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "send-back-delivered", "n": number, "path": str(send_back)})
+    return None
+
+
+def bootstrap_for_son(cwd: Path, worktree: Path, stamp: str, lane_id: str, runs_dir: Path) -> None:
+    """The head installs the lane's dependencies (idempotent per lockfile state) before the son starts, so its checks do
+    not fail on a missing `node_modules`. A failed install never stops the lane: it is ledgered and warned about."""
+    from head_publish import bootstrap_lane  # lazy: head_publish is a head-only script that imports much of the runtime
+    try:
+        result: dict[str, Any] = bootstrap_lane(cwd, worktree, stamp, lane_id, runs_dir=runs_dir)
+    except (OSError, ValueError) as exc:
+        result = {"ok": False, "reason": f"bootstrap raised {type(exc).__name__}: {exc}"}
+    if not result.get("ok"):
+        reason: str = str(result.get("reason") or "bootstrap failed")
+        append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "bootstrap-failed", "reason": reason})
+        print(f"warning: lane {lane_id} bootstrap failed, starting the son anyway: {reason}", file=sys.stderr)
 
 
 def write_son_metadata(status_path: Path, changes: dict[str, Any]) -> None:

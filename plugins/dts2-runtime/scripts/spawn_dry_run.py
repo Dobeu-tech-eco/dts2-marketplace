@@ -86,7 +86,7 @@ def bash_report(command: str, cwd: Path) -> str | None:
     try:
         manifest: dict[str, Any] = briefs.load_json(cwd / manifest_path)
         plan: dict[str, Any] = briefs.dry_run(manifest, lane, cwd / worktree, head_dir, runs_dir=runs_dir)
-        brief: str = briefs.son_brief(manifest, lane, lease_epoch(runs_dir, manifest, lane), runs_dir=runs_dir)
+        brief: str = briefs.son_brief(manifest, lane, lease_epoch(runs_dir, manifest, lane), runs_dir=runs_dir, cwd=head_dir)
     except briefs.BriefError as exc:
         return f"{HEADER} It could not be composed: {exc}"
     summary: dict[str, Any] = {k: plan[k] for k in ("lane", "cwd", "command", "env_allowlist", "prompt", "prompt_bytes", "prefix_bytes", "prefix_sha256")}

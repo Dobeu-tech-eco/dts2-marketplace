@@ -72,12 +72,15 @@ REPLACEMENTS: Final[tuple[tuple[str, str], ...]] = (
     ("CODEX_API_KEY", "the Codex API key"),
     ("XAI_API_KEY", "the xAI API key"),
     ("KNOWLEDGE_TOKEN", "the knowledge token"),
+    ("KIRO_API_KEY", "the Kiro API key"),
+    ("GEMINI_API_KEY", "the Gemini API key"),
+    ("OPENAI_API_KEY", "the OpenAI API key"),
     ("SSH_AUTH_SOCK", "the SSH agent socket"),
 )
 BANNED: Final[tuple[str, ...]] = (
     "npx", "bunx", "uvx", "pipx", "pnpm dlx", "yarn dlx", "curl -fsSL", "| sh", "| bash", "#!",
     "ANTHROPIC_API_KEY", "GITHUB_TOKEN", "GH_TOKEN", "CODEX_API_KEY", "XAI_API_KEY",
-    "KNOWLEDGE_TOKEN", "SSH_AUTH_SOCK",
+    "KNOWLEDGE_TOKEN", "KIRO_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK",
 )
 DIRECTORY_SECTION: Final[str] = """## Directory edition
 
@@ -95,7 +98,7 @@ REQUIREMENTS_FROM: Final[str] = """## Requirements
 - `git` (2.38 or newer) and bash for the hooks. On Windows, Git Bash works, and Claude Code already uses it.
 - The `gh` CLI, signed in, for anything that opens or sweeps pull requests (`ship`, `pr-sweep`, `dpp`, `autopilot`).
 - Linux, macOS, native Windows (the `unsafe_no_sandbox` approval is required), WSL2 or T3 Code for parallel runs. WSL2 gives full sandboxing. See [docs/RUNTIMES.md](docs/RUNTIMES.md).
-- Optional: `claude-agent-sdk` for the headless runner. Optional: the command-line tools for other AI providers (`codex`, `gemini`, `grok`, `opencode`, `copilot`, `muse`) if you want them on the roster. `autopilot` votes across three providers, so it needs three installed and signed in.
+- Optional: `claude-agent-sdk` for the headless runner. Optional: the command-line tools for other AI providers (`codex`, `gemini`, `grok`, `opencode`, `copilot`, `muse`, `droid`, `vibe`, `kiro-cli`, `pi`, `fx`) if you want them on the roster. `autopilot` votes across three providers, so it needs three installed and signed in.
 
 To check all of this on your machine, run `python3 scripts/doctor.py` from the plugin folder, or `make doctor` in a clone of the marketplace repo.
 """

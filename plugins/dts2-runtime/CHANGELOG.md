@@ -9,7 +9,7 @@ The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` b
 
 ## [5.11.0]
 
-_Released 2026-11-30_
+_Released 2026-12-11_
 
 The completeness loop now runs twice and is enforced by code. Nothing breaking for repositories that run a clean gap pass before they lock.
 
@@ -22,6 +22,94 @@ The completeness loop now runs twice and is enforced by code. Nothing breaking f
 
 - `lock-roadmap` and the chat lock path refuse (exit 4) until a gap pass has run for the current scope and every gap is resolved or rejected. `/dt:next` names the gap pass when it is the blocker.
 - `release-gate.py` takes `--pr-body`, and CI fails a pull request whose body has no loop gate block. CI also fails a body whose block says the gap pass is missing or an item is not yet fixed or filed, and HTML comments are stripped before the check. Dependabot pull requests are exempt, and the check runs again when a body is edited. A rejected gap is no longer added again by a later gap pass.
+
+## [5.10.15]
+
+_Released 2026-12-11_
+
+### Fixed
+- The lane bootstrap now installs bun projects. `bun.lock` and `bun.lockb` run `bun install --frozen-lockfile`. A `package.json` with no lockfile uses the tool its `packageManager` field names (bun, pnpm or yarn), else `npm install`. Before this, a bun repo matched no installer, so spawn reported `ok: true, installed: false` and every lane worktree started without `node_modules`.
+- The bootstrap installs again whenever `package.json` exists and `node_modules` is missing, even when the lockfile state was already marked as installed. The result carries `installer` and `node_modules`.
+- The bootstrap no longer reports `ok: true` when packages are needed but were not installed. A missing installer binary (for example `installer not found: bun`), an installer that could not start, or a `package.json` with no install and no `node_modules` all return `ok: false`, which spawn logs as a `bootstrap-failed` ledger event. The lane still starts.
+- The son brief and the son skill now say that lanes never run package installs (npm, pnpm, yarn, bun or pip). A lane that adds a package commits `package.json` and the lockfile, then stops with `--status blocked --reason "needs-install: <package>"`. The head re-runs the install with `lanes.py spawn ... --resume` or `head_publish.py bootstrap`.
+- `lanes.py spawn --resume` moves a `blocked` lane back to `starting`, so a lane resumed after a `needs-install` stop can report `pr-open` or `done` instead of being refused an illegal `blocked -> pr-open` move.
+- The lane bootstrap runs the install without the Claude login, any other `CLAUDE_CODE_*` variable or a secret passed through `DTS2_SON_ENV_PASS`, and with package lifecycle scripts off (`--ignore-scripts` for npm, pnpm and bun; `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` for yarn). A lane can edit `package.json` and the head runs the install outside the son sandbox, so a `preinstall` script could otherwise run as the developer. The owner turns scripts back on with `install_scripts: true` in `.claude/dts2-harness.local.md`; the result reports `scripts`.
+- `lanes.py spawn --resume` now puts the absolute path of the lane's newest `send-back-<n>.md` in the resumed son's prompt, on a `Resume:` line before the brief line, and the son skill tells a son to read it first. Before this, a resume reused the first launch prompt, so a son sent back after a denied step never opened the send-back and repeated the same step. If the newest send-back's `.md` is missing, empty or unreadable, or its path is not in the prompt, the resume parks the lane with `error` and launches nothing. A delivered send-back is recorded as `send_back_delivered` in `status.json` and a `send-back-delivered` ledger event.
+- The lane install mark now records the `install_scripts` setting with the lockfile state, so turning scripts on (or off) reinstalls a lane that was already installed instead of reporting `scripts: true` without running them.
+
+## [5.10.14]
+
+_Released 2026-12-11_
+
+### Fixed
+- A lane no longer has to expand a shell variable to find its work. In `dontAsk` mode any command that expands a variable is refused, so lanes that looked for their brief through the runs-dir variable stopped without doing anything. The launch prompt now carries the absolute paths of the brief, the lane run dir, the plugin root and the builders dir. The son brief and the son skill text (`son-mode.md`, `son-contract.md`) print absolute paths in place of the runs-dir, builders-dir and plugin-root variables, and tell a lane never to expand one.
+- `lanes.py spawn` now runs the lane bootstrap (`head_publish.bootstrap_lane`: one install per lockfile state, the sanitized `son.env`) in the lane worktree before the son starts, so lane checks no longer fail on a missing `node_modules`. A failed install is logged as a `bootstrap-failed` ledger event and the lane still starts. With a custom run root, `son.env` is written under that root.
+- The scope check compares against `origin/<branch>` when the base it was given or recorded is a bare local branch name such as `main` and the remote branch exists, so a stale local `main` no longer flags files that other merged PRs changed. Full refs, remote refs and commit ids are used as given.
+
+## [5.10.13]
+
+_Released 2026-12-11_
+
+### Added
+- Five T3 Code agents join the roster as profiles: `factory-droid` (`droid exec`), `mistral-vibe` (`vibe --prompt`), `kiro` (`kiro-cli chat --no-interactive`), `pi` (`pi --print`) and `fx` (`fx ask`). Each is detected by its installed CLI; a missing CLI is unavailable and never blocks a run. All five are unverified (written from public docs, never run), have null model ids, and cannot lead or sign off. `roster.py t3` maps every T3 Code agent id to its dt profiles, and `docs/RUNTIMES.md` lists the mapping.
+
+### Fixed
+- `lanes.py plan` accepts a draft written as a bare JSON array of lanes (it is read as `{"lanes": [...]}`), and a lane whose `"ids"` is a flat list (`"ids": ["0122"]`, read as one group). Any other `"ids"` type, or a draft that is neither shape, now ends in a clear error that names the lane and the expected shape instead of a traceback. The dpp skill shows an example draft with `"ids": {"migration": ["0122"]}`.
+- A lane started by `lanes.py spawn` can now run its own harness commands. The allowed rules cover `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/..."` in every spelling (`$CLAUDE_PLUGIN_ROOT`, quoted, absolute), so heartbeat, transition and status no longer end in `denied: Bash`. The deny list still wins, and now also matches `lanes.py` head commands with flags between the script and the command word.
+- Lanes may run `pwd`, `ls`, `cat`, `echo`, `git rev-parse` and an environment read of one non-secret variable. A chain is allowed only when every part is. The son hook refuses an output redirect that leaves the lane's tree, a bare environment dump and a substitution that hides another command.
+- The son hook refuses a read-only starter that expands any variable other than the non-secret ones (`CLAUDE_PLUGIN_ROOT`, `DTS2_*` names that do not carry TOKEN, KEY, SECRET, PASSWORD or CREDENTIAL, `HOME`, `PWD`, `USER`, `PATH`), and the environment reader takes the same names, so neither `echo $CLAUDE_CODE_OAUTH_TOKEN` nor a read of `DTS2_KNOWLEDGE_TOKEN` prints a credential. The instruction edition now also rewrites the Kiro, Gemini and OpenAI key variable names.
+- `cat` and `ls` in a lane take only plain paths inside the lane's tree. The son hook refuses a glob (`*`, `?`, `[`, `{`), `~`, an absolute path, a variable or `..`, because the shell expands those after the hook has checked the text (`cat ~/.s?h/id_r[sv]a` would otherwise read a key the deny rules name).
+- The son brief prints harness commands with the absolute plugin path and tells a lane to use the Read tool, one command per call, and to switch to Read, Glob or Grep when a read-only command is denied instead of parking.
+
+## [5.10.12]
+
+_Released 2026-12-10_
+
+### Fixed
+- Turning the sandbox off now needs the person's consent. When the probe fails, `unattended.py` (`apply --prepare-sandbox` and `ensure-run`) and lane preflight relax the profile only if the standing `unsafe_no_sandbox` approval keyed `sandbox-fallback` is in the repo's `.claude/settings.local.json` (`{"dts2_approvals": {"unsafe_no_sandbox": ["sandbox-fallback"]}}`; only the person writes it). Without it nothing is written: the strict block stays, no `.harness/sandbox-fallback.json` record is made, `ensure-run` and `apply` exit 1 and lane preflight fails, each printing the probe reason and that setting. Native Windows is unchanged, and a passing probe restores the strict block as before.
+
+## [5.10.11]
+
+_Released 2026-12-10_
+
+### Fixed
+- When the OS sandbox probe fails, the unattended profile now turns the sandbox OFF (`sandbox.enabled: false`, with `failIfUnavailable: false` and `allowUnsandboxedCommands: true`). The 5.10.10 relaxed block kept `enabled: true`, so Claude Code still tried to start the sandbox for every Bash command and they all died on a confined Linux seat. The banner and warning now say the sandbox was turned off. A 5.10.10 relaxed block that has a `.harness/sandbox-fallback.json` entry is still restored on a passing probe and rewritten to `enabled: false` on a failing one; a sandbox block you wrote yourself (with no record entry), including your own `enabled: false`, is left alone.
+- Lane preflight (`lanes.py preflight`) used to delete the unattended sandbox block when the probe failed. It now writes the same relaxed block and records it in `.harness/sandbox-fallback.json`, only in the project and local settings files whose block is the strict template block or an already recorded relaxed block. A later passing preflight probes again and restores the strict block.
+- The command guards no longer deny a read-only command that only names `merge` or `push` inside a quoted argument as "could not be parsed". Shell lines were split on `|`, `;` and `&` even inside quotes, so `grep "^budget:\|^merge:" file | head` left an unbalanced quote. Lines are now split outside quotes only; a command with a genuinely unbalanced quote that names `push` or `merge` is still denied.
+
+## [5.10.10]
+
+_Released 2026-12-07_
+
+### Fixed
+- `doctor.py --prepare-sandbox` (and so `unattended.py apply --prepare-sandbox` and the run entry) now starts a real sandboxed process instead of only checking that `bwrap` and `socat` exist. On a confined Linux seat where the nested user namespace is blocked, the strict unattended profile used to make every Bash command fail.
+- When the probe fails, the unattended profile is written with `failIfUnavailable: false` and `allowUnsandboxedCommands: true` (over a strict block an earlier apply wrote), a loud `WARNING: OS SANDBOX RELAXED` banner is printed, and `.harness/sandbox-fallback.json` records why. The strict block returns the next time a probe passes.
+
+## [5.10.9]
+
+_Released 2026-12-07_
+
+### Changed
+
+- Any agent, local or remote (Claude Code on the web, Codex cloud, GitHub Copilot agent, Cursor background agents), can now merge its own pull request into a protected branch without a lanes `merge-go.md`. The merge guard lets it through when the merge names the PR by number or URL, pins the exact head sha (`--match-head-commit <sha>`, or `-f sha=<sha>` on `gh api .../pulls/<n>/merge`), and every required status check of the base (for example `test` and `lint`) is green on that head. The PR must also touch none of the policy's `auto_merge_never_paths` (workflows, `policy.json`, `settings*.json`, `.env*`, migrations), for `gh pr merge` and REST merges alike; those need a per-PR approval. Native auto-merge, `--admin`, `--delete-branch`, ref deletion and force-push stay refused, and anywhere else the merge-go rule is unchanged. Set `DTS2_GREEN_MERGE=0` to opt out.
+- No agent can delete a branch or tag through `gh api` (`DELETE .../git/refs/...`) any more. Force-push and a direct push to a protected branch stay refused.
+
+### Fixed
+
+- The merge guard no longer refuses every merge with "cannot tell which branch this PR merges into" when `gh pr view` (GraphQL) is unavailable. It then reads the base branch and head commit of a PR named by number or URL from the REST API, taking the repository from `-R`, the PR URL, the repository `gh repo set-default` chose (`remote.<name>.gh-resolved`) or the `origin` remote (https, ssh and proxy-style URLs). If it still cannot tell, it keeps refusing.
+
+## [5.10.8]
+
+_Released 2026-12-02_
+
+### Added
+
+- `/dt:run` phase 1 adds optional design references for UI work when a Mobbin connector is available: project collections first, at most 2 searches and 3 references, each with its URL and what to borrow. The lead reads them from its brief and puts them in a `## Design references` plan section.
+- `/dt:find-skills` recommends the Mobbin connector (priority 3, needs a paid Mobbin plan) for frontend repos that don't have it.
+
+### Fixed
+
+- `run/SKILL.md` said fix rounds cap at 3; it now matches the 5-round ladder in `phase-4-ship.md`.
 
 ## [5.10.7]
 

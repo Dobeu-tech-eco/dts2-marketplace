@@ -1,0 +1,57 @@
+{
+  "name": "fx",
+  "displayName": "fx",
+  "form": "cli",
+  "rulesFile": "AGENTS.md",
+  "invocation": "live",
+  "command": [
+    "fx",
+    "ask"
+  ],
+  "headlessFlag": null,
+  "roles": [
+    "builder"
+  ],
+  "specialty": "Vercel's terminal coding agent, used for headless implementation from a prompt.",
+  "verified": false,
+  "costTier": 2,
+  "statusCommand": [
+    "fx",
+    "--version"
+  ],
+  "loginCommand": null,
+  "models": {
+    "frontier": null,
+    "standard": null,
+    "economy": null
+  },
+  "modelsVerified": false,
+  "subscriptionName": null,
+  "apiKeyEnv": null,
+  "searchPaths": [
+    "~/.local/bin"
+  ],
+  "roleCommands": {
+    "builder": [
+      "fx",
+      "ask",
+      "{prompt}"
+    ]
+  },
+  "notes": [
+    "T3 Code agent id fx (Vercel's open-source coding agent harness). Detected by the installed `fx` CLI; a missing CLI means unavailable (not installed) and never blocks a run.",
+    "Checked 2026-12-10 against https://raw.githubusercontent.com/vercel-labs/fx/main/README.md and https://vercel.com/changelog/fx-is-now-available-in-t3-code: binary `fx`; `fx ask` takes the prompt as arguments or stdin and writes to stdout (`--json`, `--resume`, `--full-access`); permission modes auto, ask, full-access; sign-in with `fx login` (AI Gateway, Codex or Grok subscription).",
+    "Builder only: no model flag and no read-only mode are documented. The harness never passes --full-access.",
+    "Unverified: the CLI was never run here, the `--version` status command (the README documents `fx status --json` instead and does not say it prints a version), how `fx ask` behaves with no terminal, and every model id (null).",
+    "leadEligible is false: this unverified profile never leads, signs off, or takes over as lead (profiles.py lead_eligible and roster.py check_seat_allowed)."
+  ],
+  "effortLevels": [
+    "medium"
+  ],
+  "tokenBurn": {
+    "frontier": 4,
+    "standard": 2,
+    "economy": 1
+  },
+  "leadEligible": false
+}

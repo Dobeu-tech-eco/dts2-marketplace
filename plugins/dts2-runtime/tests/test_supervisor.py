@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 from typing import Any, Final
 
-from helpers import PLUGIN_ROOT
+from helpers import PLUGIN_ROOT, grant_sandbox_fallback
 
 SCRIPTS: Final[Path] = PLUGIN_ROOT / "scripts"
 LANES: Final[Path] = SCRIPTS / "lanes.py"
@@ -118,6 +118,7 @@ class SupervisorBase(unittest.TestCase):
         self.worktree.mkdir()
         self.state = self.root / "state"
         self.state.mkdir()
+        grant_sandbox_fallback(self.repo)
         (self.root / "claude.py").write_text(FAKE_CLAUDE, encoding="utf-8")
         (self.root / "git.py").write_text(FAKE_GIT, encoding="utf-8")
         self.manifest = self.root / "lanes.json"
@@ -282,6 +283,45 @@ class SpawnTests(SupervisorBase):
         self.assertFalse(result["ok"])
         self.assertEqual(self.status_json()["status"], "incomplete")
 
+    def prompt_of(self, argv: list[str]) -> str:
+        return argv[argv.index("-p") + 1]
+
+    def parked_lane_with_send_backs(self, count: int) -> list[Path]:
+        self.spawn(FAKE_PHASE="building")
+        for n in range(1, count + 1):
+            self.assertTrue(self.lanes("sendback", STAMP, "--lane", "a", "--reason", f"fix {n}")["ok"])
+        return [self.lane_dir / f"send-back-{n}.md" for n in range(1, count + 1)]
+
+    def test_resumed_lane_prompt_carries_the_latest_send_back(self) -> None:
+        first, second = self.parked_lane_with_send_backs(2)
+        self.spawn("--resume", FAKE_STATUS_FILE="")  # the fake son would overwrite status.json wholesale
+        self.assertEqual(len(self.son_calls()), 2)
+        prompt = self.prompt_of(self.son_calls()[-1])
+        self.assertIn(second.resolve().as_posix(), prompt)
+        self.assertNotIn(first.resolve().as_posix(), prompt)
+        self.assertEqual(self.status_json()["send_back_delivered"], 2)
+        delivered = [e for e in self.ledger() if e.get("event") == "send-back-delivered"]
+        self.assertEqual([e["n"] for e in delivered], [2], self.ledger())
+
+    def test_resume_fails_when_the_newest_send_back_is_missing(self) -> None:
+        (first,) = self.parked_lane_with_send_backs(1)
+        first.unlink()
+        launched = len(self.son_calls())
+        result = self.spawn("--resume", FAKE_PHASE="done")
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["reason"], "error")
+        self.assertIn("send-back-1", result["detail"])
+        self.assertEqual(len(self.son_calls()), launched)
+
+    def test_first_spawn_prompt_has_no_send_back_line(self) -> None:
+        self.spawn()
+        self.assertNotIn("send-back", self.prompt_of(self.son_calls()[0]))
+
+    def test_resume_without_any_send_back_has_no_send_back_line(self) -> None:
+        self.spawn(FAKE_PHASE="building")
+        self.spawn("--resume", FAKE_PHASE="done")
+        self.assertNotIn("send-back", self.prompt_of(self.son_calls()[-1]))
+
     def test_exit_143_maps_to_incomplete_timeout(self) -> None:
         result = self.spawn(FAKE_MODE="exit143", FAKE_PHASE="building")
         self.assertEqual(result["reason"], "timeout")
@@ -317,6 +357,122 @@ class SpawnTests(SupervisorBase):
     def test_primary_model_in_usage_is_not_a_fallback(self) -> None:
         parsed = model_call.parse_result(json.dumps({"type": "result", "modelUsage": {"claude-opus-x": {}}}))
         self.assertIsNone(model_call.fallback_used(parsed, "opus"))
+
+
+class BootstrapOnSpawnTests(SupervisorBase):
+    """The head installs the lane's dependencies before the son starts; a failed install warns and the son still runs."""
+    def setUp(self) -> None:
+        super().setUp()
+        self.config("budget:\n  max_turns: 7\n")
+        self.preflight()
+        (self.worktree / "package-lock.json").write_text("{}", encoding="utf-8")
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        fake = self.bin / "npm"
+        fake.write_text("#!/bin/sh\npwd >> \"$FAKE_DIR/npm.log\"\nexit ${FAKE_NPM_EXIT:-0}\n", encoding="utf-8")
+        fake.chmod(0o755)
+        self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+
+    def installs(self) -> list[str]:
+        log = self.state / "npm.log"
+        return log.read_text(encoding="utf-8").splitlines() if log.is_file() else []
+
+    def test_spawn_installs_in_the_lane_worktree_before_the_son(self) -> None:
+        result = self.spawn(PATH=self.path)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual([str(Path(p).resolve()) for p in self.installs()], [str(self.worktree.resolve())])
+        self.assertEqual(len(self.son_calls()), 1)
+        self.assertTrue((self.lane_dir / "son.env").is_file(), "son.env lands in the run's lane dir")
+
+    def test_a_failed_install_is_ledgered_and_the_son_still_starts(self) -> None:
+        result = self.spawn(PATH=self.path, FAKE_NPM_EXIT="3")
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.son_calls()), 1, "the lane keeps going")
+        events = [e for e in self.ledger() if e.get("event") == "bootstrap-failed"]
+        self.assertEqual(len(events), 1, self.ledger())
+        self.assertEqual(events[0]["lane"], "a")
+        self.assertIn("npm ci --ignore-scripts failed", events[0]["reason"])
+
+
+class BootstrapJsInstallTests(SupervisorBase):
+    """A bun project gets node_modules at spawn; a missing installer is never reported as ok (fake binaries only)."""
+    def setUp(self) -> None:
+        super().setUp()
+        self.config("budget:\n  max_turns: 7\n")
+        self.preflight()
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.path = f"{self.bin}{os.pathsep}{os.environ['PATH']}"
+
+    def fake(self, name: str) -> None:
+        tool = self.bin / name
+        tool.write_text("#!/bin/sh\necho \"$0 $@\" >> \"$FAKE_DIR/install.log\"\nmkdir -p node_modules\n", encoding="utf-8")
+        tool.chmod(0o755)
+
+    def test_bun_lockfile_lane_ends_up_with_node_modules(self) -> None:
+        (self.worktree / "package.json").write_text("{}", encoding="utf-8")
+        (self.worktree / "bun.lock").write_text("{}", encoding="utf-8")
+        self.fake("bun")
+        result = self.spawn(PATH=self.path)
+        self.assertTrue(result["ok"], result)
+        self.assertTrue((self.worktree / "node_modules").is_dir())
+        self.assertEqual([e for e in self.ledger() if e.get("event") == "bootstrap-failed"], [])
+        self.assertIn("install --frozen-lockfile", (self.state / "install.log").read_text(encoding="utf-8"))
+
+    def test_missing_installer_is_ledgered_as_failed_and_names_the_tool(self) -> None:
+        (self.worktree / "package.json").write_text("{}", encoding="utf-8")
+        (self.worktree / "bun.lockb").write_text("x", encoding="utf-8")
+        result = self.spawn(PATH=f"{self.bin}{os.pathsep}/usr/bin{os.pathsep}/bin")
+        self.assertTrue(result["ok"], result)
+        events = [e for e in self.ledger() if e.get("event") == "bootstrap-failed"]
+        self.assertEqual(len(events), 1, self.ledger())
+        self.assertIn("bun", events[0]["reason"])
+
+    def test_resume_of_a_blocked_lane_restarts_it_so_the_son_can_report_pr_open(self) -> None:
+        """needs-install flow: a lane stops blocked, the head resumes it; the resumed son must be able to report pr-open."""
+        self.spawn(FAKE_PHASE="blocked")
+        self.assertEqual(self.status_json()["status"], "blocked")
+        self.spawn("--resume", FAKE_PHASE="blocked")
+        starts = [e for e in self.ledger() if e.get("event") == "transition" and e.get("to") == "starting"]
+        self.assertGreaterEqual(len(starts), 2, self.ledger())
+        self.assertEqual(starts[-1].get("from"), "blocked", starts)
+
+
+class SendBackHelperTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = Path(tempfile.mkdtemp(prefix="dts2-sb-"))
+        sys.path.insert(0, str(SCRIPTS))
+
+    def put(self, n: int, body: str = "fix it\n") -> None:
+        (self.dir / f"send-back-{n}.md").write_text(body, encoding="utf-8")
+        (self.dir / f"send-back-{n}.json").write_text("{}", encoding="utf-8")
+
+    def test_newest_is_numeric_not_lexical(self) -> None:
+        from lanes.planner import latest_send_back
+        for n in (2, 10, 9):
+            self.put(n)
+        self.assertEqual(latest_send_back(self.dir), (self.dir / "send-back-10.md", None))
+
+    def test_none_when_there_are_no_send_backs(self) -> None:
+        from lanes.planner import latest_send_back
+        self.assertEqual(latest_send_back(self.dir), (None, None))
+
+    def test_empty_newest_is_an_error_detail(self) -> None:
+        from lanes.planner import latest_send_back
+        self.put(1)
+        self.put(2, "  \n")
+        path, detail = latest_send_back(self.dir)
+        self.assertIsNone(path)
+        self.assertIn("send-back-2.md", str(detail))
+
+    def test_son_prompt_names_the_send_back_after_the_skill_line(self) -> None:
+        from lanes.planner import son_prompt
+        manifest = {"stamp": STAMP}
+        target = self.dir / "send-back-2.md"
+        lines = son_prompt(manifest, "a", self.dir, self.dir, target).splitlines()
+        self.assertTrue(lines[1].startswith("Resume: the head sent you back. Read " + target.as_posix()), lines)
+        self.assertTrue(lines[2].startswith("Read your brief at"), lines)
+        self.assertNotIn("Resume:", son_prompt(manifest, "a", self.dir, self.dir))
 
 
 class CapTests(SupervisorBase):

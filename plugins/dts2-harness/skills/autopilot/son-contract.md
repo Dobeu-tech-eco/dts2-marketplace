@@ -3,7 +3,7 @@
 # autopilot - son contract (mailbox rules of section 6)
 
 ## Son contract
-Every rule below binds a son started with `--son`; the head is the other end of each message (`lanes.py mailbox`, run with `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/lanes.py"`). Each line cites the section it narrows instead of repeating it.
+Every rule below binds a son started with `--son`; the head is the other end of each message (`lanes.py mailbox`). A son runs it as `python3 -I "<plugin root>/scripts/lanes.py"` with the absolute plugin root from its launch prompt, never a shell variable (dontAsk refuses one); only the head uses `${CLAUDE_PLUGIN_ROOT}`. Each line cites the section it narrows instead of repeating it.
 - **No own stamp.** The stamp and lane come from `--son <stamp>/<lane>` and `brief.md`; a son never creates a run, stamp or `.harness/autopilot/` folder (section 0 belongs to the head).
 - **Protected records.** A son never writes `.harness/end-state.md`, `.harness/council.md`, `.harness/state.md`, `.harness/lessons.md` or `.harness/autopilot/latest.md`; its findings go in `report.md` and the head folds them (dpp section 7).
 - **No prompts to a person.** Where sections 0 to 5a would ask the user, the son sends `mailbox need-human <stamp> --lane <lane> --text "..."` and waits with `mailbox wait`; the head answers, never the user.

@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Final
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
+from helpers import grant_sandbox_fallback  # noqa: E402
 SCRIPTS: Final[Path] = PLUGIN_ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import council  # noqa: E402
@@ -166,6 +167,7 @@ class SpawnGateTests(unittest.TestCase):
     def setUp(self) -> None:
         self.root = Path(tempfile.mkdtemp(prefix="dts2-spawn-"))
         self.runs = self.root / ".harness" / "runs" / "20261104-5"
+        grant_sandbox_fallback(self.root)
         for lane in ("a", "b"):
             (self.runs / lane).mkdir(parents=True)
         self.manifest = self.root / "lanes.json"

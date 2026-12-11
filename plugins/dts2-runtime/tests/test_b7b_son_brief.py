@@ -42,6 +42,16 @@ class SonBriefTests(unittest.TestCase):
             self.assertIn(needle, text)
         self.assertLessEqual(text.index("src/a.py"), text.index("src/b.py"))
 
+    def test_brief_has_absolute_paths_and_no_shell_variables(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="dts2-brief-") as tmp:
+            head = Path(tmp).resolve() / "head"
+            runs = head / ".harness" / "runs"
+            text: str = briefs.son_brief(MANIFEST, "a", 3, runs_dir=runs, cwd=head)
+            for banned in ("$DTS2_SON_RUNS_DIR", "$DTS2_BUILDERS_DIR", "${CLAUDE_PLUGIN_ROOT}", "$"):
+                self.assertNotIn(banned, text)
+            self.assertIn(f"{runs.as_posix()}/20261105-1/a/", text)
+            self.assertIn(f"{(Path(tmp).resolve() / 'head-dts2-a-builders').as_posix()}/<n>", text)
+
     def test_brief_stays_near_four_kilobytes(self) -> None:
         self.assertLessEqual(len(briefs.son_brief(MANIFEST, "a", 3).encode()), 4800)
 
