@@ -7,6 +7,16 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.10.15]
+
+_Released 2026-12-11_
+
+### Fixed
+- The lane bootstrap now installs bun projects. `bun.lock` and `bun.lockb` run `bun install --frozen-lockfile`. A `package.json` with no lockfile uses the tool its `packageManager` field names (bun, pnpm or yarn), else `npm install`. Before this, a bun repo matched no installer, so spawn reported `ok: true, installed: false` and every lane worktree started without `node_modules`.
+- The bootstrap installs again whenever `package.json` exists and `node_modules` is missing, even when the lockfile state was already marked as installed. The result carries `installer` and `node_modules`.
+- The bootstrap no longer reports `ok: true` when packages are needed but were not installed. A missing installer binary (for example `installer not found: bun`), an installer that could not start, or a `package.json` with no install and no `node_modules` all return `ok: false`, which spawn logs as a `bootstrap-failed` ledger event. The lane still starts.
+- The son brief and the son skill now say that lanes never run package installs (npm, pnpm, yarn, bun or pip). A lane that adds a package commits `package.json` and the lockfile, then stops with `--status blocked --reason "needs-install: <package>"`. The head re-runs the install with `lanes.py spawn ... --resume` or `head_publish.py bootstrap`.
+
 ## [5.10.14]
 
 _Released 2026-12-11_
