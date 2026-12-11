@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import date
@@ -33,7 +34,7 @@ from approvals import is_human_approved  # noqa: E402
 from model_call import read_block  # noqa: E402
 from proc import binary  # noqa: E402
 from protected import diff_touches_protected, park_decision  # noqa: E402
-from son_launch import allowed_env  # noqa: E402
+from son_launch import allowed_env, scrub_env  # noqa: E402
 
 TIMEOUT_S: Final[int] = 120
 INSTALL_TIMEOUT_S: Final[int] = 900
@@ -55,7 +56,9 @@ EXAMPLE_NAMES: Final[tuple[str, ...]] = (".env.example", ".env.sample", ".env.te
 SON_ENV_NAME: Final[str] = "son.env"
 BOOTSTRAP_MARK: Final[str] = "bootstrap.done"
 SECRETS_GROUP: Final[str] = "Secrets"
-INSTALLERS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
+INSTALLERS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (  # first lockfile found wins; bun is checked first
+    ("bun.lock", ("bun", "install", "--frozen-lockfile")),
+    ("bun.lockb", ("bun", "install", "--frozen-lockfile")),
     ("pnpm-lock.yaml", ("pnpm", "install", "--frozen-lockfile")),
     ("yarn.lock", ("yarn", "install", "--frozen-lockfile")),
     ("package-lock.json", ("npm", "ci")),
@@ -63,6 +66,9 @@ INSTALLERS: Final[tuple[tuple[str, tuple[str, ...]], ...]] = (
     ("requirements.txt", ("python3", "-m", "pip", "install", "-r", "requirements.txt")),
 )
 LOCKFILES: Final[tuple[str, ...]] = tuple(name for name, _ in INSTALLERS)
+PACKAGE_JSON: Final[str] = "package.json"
+NODE_MODULES: Final[str] = "node_modules"
+PLAIN_INSTALLS: Final[dict[str, tuple[str, ...]]] = {"bun": ("bun", "install"), "pnpm": ("pnpm", "install"), "yarn": ("yarn", "install")}
 
 Runner = Callable[[list[str], Path], tuple[int, str]]
 
@@ -228,17 +234,34 @@ def walkthrough_env(production: bool) -> dict[str, str]:
     return {WALKTHROUGH_READONLY_VAR: "1"} if production else {}
 
 
+def package_manager_install(worktree: Path) -> list[str]:
+    """No lockfile: the plain install of the tool `packageManager` in package.json names (bun, pnpm, yarn), else `npm install`."""
+    try:
+        data: Any = json.loads((worktree / PACKAGE_JSON).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    field: Any = data.get("packageManager") if isinstance(data, dict) else None
+    tool: str = field.split("@", 1)[0].strip() if isinstance(field, str) else ""
+    return list(PLAIN_INSTALLS.get(tool, ("npm", "install")))
+
+
 def install_command(worktree: Path) -> list[str] | None:
-    """The one install command for the first lockfile found, or None (nothing to install)."""
+    """The one install command for the first lockfile found; a package.json with no lockfile falls back to the plain
+    install of its package manager; None when nothing is installable."""
     for name, argv in INSTALLERS:
         if (worktree / name).is_file():
             return list(argv)
+    if (worktree / PACKAGE_JSON).is_file():
+        return package_manager_install(worktree)
     return None
 
 
 def lockfile_stamp(worktree: Path) -> str:
-    """Names and content hashes of the lockfiles; the install step is skipped while this is unchanged (a same-size edit counts)."""
-    return ";".join(f"{n}:{hashlib.sha256((worktree / n).read_bytes()).hexdigest()}" for n in LOCKFILES if (worktree / n).is_file())
+    """Names and content hashes of the lockfiles (package.json when there is no lockfile); the install step is skipped while
+    this is unchanged (a same-size edit counts)."""
+    names: tuple[str, ...] = tuple(n for n in LOCKFILES if (worktree / n).is_file()) or (
+        (PACKAGE_JSON,) if (worktree / PACKAGE_JSON).is_file() else ())
+    return ";".join(f"{n}:{hashlib.sha256((worktree / n).read_bytes()).hexdigest()}" for n in names)
 
 
 def env_example(worktree: Path) -> str:
@@ -287,6 +310,30 @@ def ledger_missing_secrets(repo: Path, lane: str, names: list[str], today: date 
     return added
 
 
+SCRIPT_FLAG_TOOLS: Final[frozenset[str]] = frozenset({"bun", "npm", "pnpm"})
+INSTALL_SCRIPTS_FIELD: Final[str] = "install_scripts"  # owner opt-in in .claude/dts2-harness.local.md frontmatter
+
+
+def install_scripts_allowed(repo: Path) -> bool:
+    """Package lifecycle scripts run only when the owner set `install_scripts: true`: a lane can edit package.json, and the
+    head runs the install outside the son sandbox."""
+    import settings_cache  # noqa: PLC0415 - keep it out of module load
+    try:
+        value: Any = settings_cache.load(repo)["local"].get(INSTALL_SCRIPTS_FIELD)
+        return value is True or (isinstance(value, str) and value.strip().lower() == "true")
+    except Exception:  # noqa: BLE001 - an unreadable settings file never turns scripts on
+        return False
+
+
+def installer_env(source: dict[str, str], scripts: bool) -> dict[str, str]:
+    """The install runs with no Claude login, no CLAUDE_CODE_* and no owner-passed secret; scripts off unless allowed."""
+    env: dict[str, str] = scrub_env(source, claude=False, no_secrets=True)
+    if not scripts:
+        env["npm_config_ignore_scripts"] = "true"  # npm, pnpm and yarn classic
+        env["YARN_ENABLE_SCRIPTS"] = "false"  # yarn berry
+    return env
+
+
 def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict[str, str] | None = None,
                    installer: Callable[[list[str], Path, dict[str, str]], int] | None = None,
                    runs_dir: Path | None = None) -> dict[str, Any]:
@@ -304,14 +351,35 @@ def bootstrap_lane(repo: Path, worktree: Path, stamp: str, lane: str, host: dict
     mark: Path = lane_dir / BOOTSTRAP_MARK
     stamp_now: str = lockfile_stamp(worktree)
     command: list[str] | None = install_command(worktree)
+    js: bool = (worktree / PACKAGE_JSON).is_file()
+
+    def modules() -> bool:
+        return (worktree / NODE_MODULES).is_dir()
+
+    scripts: bool = install_scripts_allowed(repo)
+    if command is not None and not scripts and command[0] in SCRIPT_FLAG_TOOLS:
+        command = [*command, "--ignore-scripts"]
+    installer_text: str = " ".join(command) if command else ""
+    result: dict[str, Any] = {"installer": installer_text, "node_modules": modules(), "env_file": str(env_path),
+                              "scripts": scripts}
     installed: bool = False
-    if command is not None and (not mark.is_file() or mark.read_text(encoding="utf-8") != stamp_now):
-        code: int = (installer or run_install)(command, worktree, allowed_env(source))
+    mark_value: str = f"{stamp_now}\nscripts={str(scripts).lower()}"  # a scripts policy change reinstalls
+    stale: bool = not mark.is_file() or mark.read_text(encoding="utf-8") != mark_value
+    if command is not None and (stale or (js and not modules())):  # the per-lane mark alone is not trusted
+        if installer is None and shutil.which(command[0], path=allowed_env(source).get("PATH")) is None:
+            return {**result, "ok": False, "missing_secrets": missing,
+                    "reason": f"installer not found: {command[0]} (needed for `{installer_text}`)"}
+        code: int = (installer or run_install)(command, worktree, installer_env(source, scripts))
         if code != 0:
-            return {"ok": False, "reason": f"{' '.join(command)} failed (exit {code})", "env_file": str(env_path), "missing_secrets": missing}
-        state_io.atomic_write(mark, stamp_now)
+            why: str = f"{command[0]} could not start" if code == EXIT_START_FAILED else f"exit {code}"
+            return {**result, "ok": False, "reason": f"{installer_text} failed ({why})", "node_modules": modules(),
+                    "missing_secrets": missing}
+        state_io.atomic_write(mark, mark_value)
         installed = True
-    return {"ok": True, "installed": installed, "env_file": str(env_path), "secrets_ledgered": missing,
+    if js and not installed and not modules():
+        return {**result, "ok": False, "missing_secrets": missing,
+                "reason": "package.json found but no installer ran; node_modules missing"}
+    return {**result, "ok": True, "installed": installed, "node_modules": modules(), "secrets_ledgered": missing,
             "env_keys": sorted(plain)}
 
 

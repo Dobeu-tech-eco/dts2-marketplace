@@ -462,6 +462,7 @@ Keys of `templates/dts2-harness.local.md`, copied to `<repo>/.claude/dts2-harnes
 | `fullauto_freeze_scope` | `true` | `fullauto` freezes the approved item set at its first plan. |
 | `post_merge_fix_attempts` | `2` | Post-merge fixes per lane before a revert PR opens. |
 | `son_model` | `sonnet` | Model every dpp son runs on. |
+| `install_scripts` | `false` | Whether the lane bootstrap lets package lifecycle scripts run (`npm`/`pnpm`/`bun` get `--ignore-scripts` otherwise). The install runs outside the son sandbox, without the Claude login, so turn this on only for a repo you trust. |
 | `use_worktrees` | `auto` | `auto`, `always` or `never` for builder worktrees. |
 | `second_opinion` | `none` | `none`, `codex` or `gemini` for the sdk runner. |
 | `profile` | `blueprint` | `machine-prep` profile name or path. |

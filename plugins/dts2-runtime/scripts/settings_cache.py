@@ -21,7 +21,7 @@ CONFIG_FILE: Final[str] = state_io.CONFIG_REL
 LOCAL_FILE: Final[str] = ".claude/dts2-harness.local.md"
 CACHE_FILE: Final[str] = state_io.SETTINGS_CACHE_REL
 CACHE_MODE: Final[int] = 0o600
-SCHEMA_VERSION: Final[int] = 2
+SCHEMA_VERSION: Final[int] = 3
 AUTONOMY_KEY: Final[str] = "autonomy"
 AUTONOMY_UNATTENDED: Final[str] = "unattended"
 UNLIMITED_LOOPS: Final[int] = 1_000_000
@@ -38,7 +38,7 @@ SCHEMA: Final[dict[str, dict[str, tuple[type, Any]]]] = {
     "local": {
         "enabled": (bool, True), "max_builders": (int, 6), "max_reviewers": (int, 4),
         "son_permission_mode": (str, "dontAsk"), "lead_provider": (str, "claude"),
-        "son_model": (str, "sonnet"),
+        "son_model": (str, "sonnet"), "install_scripts": (bool, False),
         "incident_capture": (bool, True), "incident_hung_minutes": (int, 20), "incident_brief_min_chars": (int, 200),
         "incidents_auto_review": (bool, False), "incident_inject_max": (int, 3), "incident_inject_mode": (str, "context"),
     },

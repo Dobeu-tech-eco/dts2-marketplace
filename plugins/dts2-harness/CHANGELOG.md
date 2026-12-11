@@ -19,6 +19,20 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.10.15]
+
+_Released 2026-12-11_
+
+### Fixed
+- The lane bootstrap now installs bun projects. `bun.lock` and `bun.lockb` run `bun install --frozen-lockfile`. A `package.json` with no lockfile uses the tool its `packageManager` field names (bun, pnpm or yarn), else `npm install`. Before this, a bun repo matched no installer, so spawn reported `ok: true, installed: false` and every lane worktree started without `node_modules`.
+- The bootstrap installs again whenever `package.json` exists and `node_modules` is missing, even when the lockfile state was already marked as installed. The result carries `installer` and `node_modules`.
+- The bootstrap no longer reports `ok: true` when packages are needed but were not installed. A missing installer binary (for example `installer not found: bun`), an installer that could not start, or a `package.json` with no install and no `node_modules` all return `ok: false`, which spawn logs as a `bootstrap-failed` ledger event. The lane still starts.
+- The son brief and the son skill now say that lanes never run package installs (npm, pnpm, yarn, bun or pip). A lane that adds a package commits `package.json` and the lockfile, then stops with `--status blocked --reason "needs-install: <package>"`. The head re-runs the install with `lanes.py spawn ... --resume` or `head_publish.py bootstrap`.
+- `lanes.py spawn --resume` moves a `blocked` lane back to `starting`, so a lane resumed after a `needs-install` stop can report `pr-open` or `done` instead of being refused an illegal `blocked -> pr-open` move.
+- The lane bootstrap runs the install without the Claude login, any other `CLAUDE_CODE_*` variable or a secret passed through `DTS2_SON_ENV_PASS`, and with package lifecycle scripts off (`--ignore-scripts` for npm, pnpm and bun; `npm_config_ignore_scripts` and `YARN_ENABLE_SCRIPTS` for yarn). A lane can edit `package.json` and the head runs the install outside the son sandbox, so a `preinstall` script could otherwise run as the developer. The owner turns scripts back on with `install_scripts: true` in `.claude/dts2-harness.local.md`; the result reports `scripts`.
+- `lanes.py spawn --resume` now puts the absolute path of the lane's newest `send-back-<n>.md` in the resumed son's prompt, on a `Resume:` line before the brief line, and the son skill tells a son to read it first. Before this, a resume reused the first launch prompt, so a son sent back after a denied step never opened the send-back and repeated the same step. If the newest send-back's `.md` is missing, empty or unreadable, or its path is not in the prompt, the resume parks the lane with `error` and launches nothing. A delivered send-back is recorded as `send_back_delivered` in `status.json` and a `send-back-delivered` ledger event.
+- The lane install mark now records the `install_scripts` setting with the lockfile state, so turning scripts on (or off) reinstalls a lane that was already installed instead of reporting `scripts: true` without running them.
+
 ## [5.10.14]
 
 _Released 2026-12-11_
