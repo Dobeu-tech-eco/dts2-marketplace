@@ -28,7 +28,7 @@ from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE
 from .leases import gc_leases
 from .merge import inside_son, son_refusal
 from .phases import flush_son_transitions, status_for_write, transition
-from .planner import read_setting, son_command
+from .planner import latest_send_back, read_setting, send_back_number, son_command
 from .records import append_ledger, flush_head_events, lane_lock, ledger_emitter, merge_json, read_json_object, record_head_event
 from .runrecord import read_run, update_run
 from .runstate import attempt_usages, budget_refusal, lane_alive, pid_alive, read_status_files, record_attempts, record_unreported, release_share, reserve_share, spend_state, start_clock
@@ -321,6 +321,9 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     if resume and not (isinstance(session, str) and session):
         park(runs_dir, stamp, lane_id, REASON_ERROR, "no session_id in status.json to resume")
         return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": "no session_id to resume"}
+    send_back, send_back_error = latest_send_back(runs_dir.resolve() / stamp / lane_id) if resume else (None, None)
+    if send_back_error is not None:
+        return refuse_resume(runs_dir, stamp, lane_id, send_back_error)
     start_clock(runs_dir, stamp)
     gc_pause(runs_dir, stamp, cwd)
     prepare_lane(cwd, stamp, lane_id, runs_dir=runs_dir)
@@ -337,7 +340,12 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     emit = ledger_emitter(runs_dir, stamp, lane_id, defer_on_failure=True)
     lane_dir: Path = status_path.parent
     try:
-        command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir)
+        command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir,
+                                              send_back=send_back)
+        if send_back is not None:
+            undelivered: str | None = record_send_back(command, send_back, runs_dir, stamp, lane_id, status_path)
+            if undelivered is not None:
+                return refuse_resume(runs_dir, stamp, lane_id, undelivered)
         merge_json(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time())})
         phase: Any = read_json_object(status_path).get("status")
         # A resumed blocked lane (e.g. after a needs-install stop) restarts, so its son can report pr-open or done.
@@ -355,6 +363,26 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, cwd, agent)
     finally:
         release_share(runs_dir, stamp, lane_id)
+
+
+def refuse_resume(runs_dir: Path, stamp: str, lane_id: str, detail: str) -> dict[str, Any]:
+    """A resume that cannot deliver the head's send-back parks the lane instead of launching a son that repeats its failure."""
+    park(runs_dir, stamp, lane_id, REASON_ERROR, detail)
+    return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": detail}
+
+
+def record_send_back(command: dict[str, Any], send_back: Path, runs_dir: Path, stamp: str, lane_id: str,
+                     status_path: Path) -> str | None:
+    """None once the send-back path is in the son's `-p` prompt (recorded in status.json and the ledger); else the failure."""
+    argv: list[str] = command["argv"]
+    index: int | None = option_index(argv, "-p")
+    prompt: Any = argv[index + 1] if index is not None and index + 1 < len(argv) else None
+    if not (isinstance(prompt, str) and send_back.as_posix() in prompt):
+        return f"send-back {send_back.as_posix()} is not in the resumed son's prompt"
+    number: int = send_back_number(send_back)
+    merge_json(status_path, {"send_back_delivered": number})
+    append_ledger(runs_dir, stamp, {"lane": lane_id, "event": "send-back-delivered", "n": number, "path": str(send_back)})
+    return None
 
 
 def bootstrap_for_son(cwd: Path, worktree: Path, stamp: str, lane_id: str, runs_dir: Path) -> None:
