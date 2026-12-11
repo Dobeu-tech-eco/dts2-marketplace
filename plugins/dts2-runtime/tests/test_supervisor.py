@@ -389,6 +389,15 @@ class BootstrapJsInstallTests(SupervisorBase):
         self.assertEqual(len(events), 1, self.ledger())
         self.assertIn("bun", events[0]["reason"])
 
+    def test_resume_of_a_blocked_lane_restarts_it_so_the_son_can_report_pr_open(self) -> None:
+        """needs-install flow: a lane stops blocked, the head resumes it; the resumed son must be able to report pr-open."""
+        self.spawn(FAKE_PHASE="blocked")
+        self.assertEqual(self.status_json()["status"], "blocked")
+        self.spawn("--resume", FAKE_PHASE="blocked")
+        starts = [e for e in self.ledger() if e.get("event") == "transition" and e.get("to") == "starting"]
+        self.assertGreaterEqual(len(starts), 2, self.ledger())
+        self.assertEqual(starts[-1].get("from"), "blocked", starts)
+
 
 class CapTests(SupervisorBase):
     def setUp(self) -> None:
