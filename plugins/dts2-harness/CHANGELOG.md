@@ -19,6 +19,14 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.11.1]
+
+_Released 2026-12-11_
+
+### Fixed
+- The release gate no longer counts `requirements-dev.txt` as a shipped runtime change, so Dependabot dev-dependency pull requests pass without a version bump. Every other file under `plugins/dts2-runtime/` still needs one.
+- The hypothesis dev requirement is raised to `>=6.170.27`.
+
 ## [5.11.0]
 
 _Released 2026-12-11_

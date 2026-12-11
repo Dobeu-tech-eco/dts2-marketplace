@@ -3,7 +3,7 @@
 
 Claude Code updates an installed plugin only when its version changes, so a change under plugins/dts2-runtime/ that
 lands on main without a plugin.json bump never reaches anyone. This script compares the base ref with HEAD: when any
-shipped file under the runtime folder changed (tests/ and changelog.d/ are not shipped behavior), the plugin.json
+shipped file under the runtime folder changed (tests/, changelog.d/ and requirements-dev.txt are not shipped behavior), the plugin.json
 version at HEAD must be greater than the one at the base, and the runtime CHANGELOG.md at HEAD must hold a
 `## [X.Y.Z]` heading for that version. Exit 0 when the gate passes or does not apply, 1 when it
 fails, 2 on a usage or git error. JSON on stdout. Read-only: it never writes, fetches, or changes a ref.
@@ -31,6 +31,7 @@ CHANGELOG: Final[str] = "plugins/dts2-runtime/CHANGELOG.md"
 UNSHIPPED: Final[tuple[str, ...]] = (
     "plugins/dts2-runtime/tests/",
     "plugins/dts2-runtime/changelog.d/",
+    "plugins/dts2-runtime/requirements-dev.txt",
 )
 SEMVER: Final[re.Pattern[str]] = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 EXIT_PASS: Final[int] = 0

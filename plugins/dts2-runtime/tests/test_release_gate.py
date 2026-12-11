@@ -47,6 +47,28 @@ class EvaluateTests(unittest.TestCase):
             "pass",
         )
 
+    def test_requirements_dev_is_not_shipped(self) -> None:
+        changed = ["plugins/dts2-runtime/requirements-dev.txt"]
+        self.assertEqual(
+            self.mod.evaluate(changed, "5.2.0", "5.2.0", "## [5.2.0]")["verdict"],
+            "pass",
+        )
+
+    def test_requirements_dev_does_not_hide_a_shipped_change(self) -> None:
+        changed = [
+            "plugins/dts2-runtime/requirements-dev.txt",
+            "plugins/dts2-runtime/scripts/x.py",
+        ]
+        result = self.mod.evaluate(changed, "5.2.0", "5.2.0", "## [5.2.0]")
+        self.assertEqual(result["verdict"], "fail")
+        self.assertEqual(result["sample"], ["plugins/dts2-runtime/scripts/x.py"])
+
+    def test_other_requirements_files_are_shipped(self) -> None:
+        result = self.mod.evaluate(
+            ["plugins/dts2-runtime/requirements.txt"], "5.2.0", "5.2.0", "## [5.2.0]"
+        )
+        self.assertEqual(result["verdict"], "fail")
+
     def test_runtime_change_without_bump_fails(self) -> None:
         result = self.mod.evaluate(
             ["plugins/dts2-runtime/scripts/x.py"], "5.2.0", "5.2.0", "## [5.2.0]"
