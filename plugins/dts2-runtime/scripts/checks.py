@@ -242,13 +242,23 @@ def git_lines(cwd: Path, *args: str) -> list[str] | None:
     return [line.strip() for line in done.stdout.splitlines() if line.strip()] if done.returncode == 0 else None
 
 
+def prefer_origin(cwd: Path, ref: str) -> str:
+    """A bare local branch name (`main`) becomes `origin/main` when that remote ref exists: a lane worktree's local branch can
+    lag far behind, and diffing against it flags files other merged work changed. Full refs, remote refs and shas are kept."""
+    if "/" in ref or re.fullmatch(r"[0-9a-fA-F]{7,64}", ref):
+        return ref
+    remote: str = f"origin/{ref}"
+    return remote if git_lines(cwd, "rev-parse", "--verify", "--quiet", remote) is not None else ref
+
+
 def resolve_base(cwd: Path, stamp: str, base: str | None) -> str | None:
-    """The ref the run started from: --base, else the run's recorded base, else origin's default branch."""
+    """The ref the run started from: --base, else the run's recorded base, else origin's default branch. A bare local
+    branch name prefers its `origin/` twin (see `prefer_origin`)."""
     if base:
-        return base
+        return prefer_origin(cwd, base)
     recorded: Path = run_dir(cwd, stamp) / BASE_NAME
     if recorded.is_file() and recorded.read_text(encoding="utf-8").strip():
-        return recorded.read_text(encoding="utf-8").strip().splitlines()[0]
+        return prefer_origin(cwd, recorded.read_text(encoding="utf-8").strip().splitlines()[0])
     for candidate in DEFAULT_BASES:
         if git_lines(cwd, "rev-parse", "--verify", "--quiet", candidate) is not None:
             return candidate

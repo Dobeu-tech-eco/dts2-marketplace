@@ -82,11 +82,25 @@ def son_values(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: i
     }
 
 
+def head_dir(runs_dir: Path | None) -> Path:
+    """The head checkout a runs dir belongs to: its parent of `.harness/runs`, else the current directory."""
+    if runs_dir is not None:
+        resolved: Path = runs_dir.resolve()
+        if resolved.as_posix().endswith(f"/{RUNS_REL}"):
+            return resolved.parents[1]
+    return Path.cwd().resolve()
+
+
 def son_brief(manifest: dict[str, Any], lane_id: str, epoch: int, max_bundle: int = DEFAULT_MAX_BUNDLE, *,
-              runs_dir: Path | None = None) -> str:
-    """The son's own brief: the lane facts filled into templates/son-brief.md."""
+              runs_dir: Path | None = None, cwd: Path | None = None) -> str:
+    """The son's own brief: the lane facts filled into templates/son-brief.md. Every path in it is absolute: a son under dontAsk
+    cannot expand a shell variable to find one."""
+    from son_launch import builders_dir
     values: dict[str, str] = son_values(manifest, lane_id, epoch, max_bundle)
-    values["runs_dir"] = shlex.quote((runs_dir or Path(RUNS_REL)).resolve().as_posix())
+    root: Path = (runs_dir or Path(RUNS_REL)).resolve()
+    values["runs_dir"] = shlex.quote(root.as_posix())
+    values["run_dir"] = (root / values["stamp"] / values["lane"]).as_posix()
+    values["builders_dir"] = builders_dir((cwd or head_dir(runs_dir)).resolve(), values["lane"]).as_posix()
     values["plugin_root"] = PLUGIN_ROOT.as_posix()  # absolute, so the command text matches the lane allow rule
     return PLACEHOLDER.sub(lambda m: values.get(m.group(1), m.group(0)), read_text(SON_TEMPLATE))
 
