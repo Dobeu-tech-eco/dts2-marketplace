@@ -42,7 +42,7 @@ Write the question to `questions/<n>.md` in the run dir and wait for the head's 
 - Write `merge-go.md`, `.claude/`, `.mcp.json` or `.git/hooks`.
 - Read credentials (`~/.ssh`, `.env`, cloud config) or print a secret's value.
 - Run setup, onboard or `dpp`, start another son, or write `.harness/lessons.md`.
-- Run `npm`, `pnpm`, `yarn`, `bun` or `pip` install (or `npm ci`): installs run arbitrary scripts with network, so the head does them. If your work adds a package or changes a lockfile, commit `package.json` and the lockfile, then stop with the heartbeat command's `--status blocked --reason "needs-install: <package>"`. The head installs and resumes you.
+- Run an `npm`, `pnpm`, `yarn`, `bun` or `pip` install; the head installs. If you add a package, commit `package.json` and the lockfile, then stop with `--status blocked --reason "needs-install: <package>"`.
 - Edit outside your file set: stop, log it in `report.md`, and let the head re-plan.
 
 ## Commands
