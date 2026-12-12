@@ -4,6 +4,7 @@
   "form": "cli",
   "rulesFile": ".github/copilot-instructions.md",
   "invocation": "live",
+  "laneContained": true,
   "command": [
     "gh",
     "copilot"

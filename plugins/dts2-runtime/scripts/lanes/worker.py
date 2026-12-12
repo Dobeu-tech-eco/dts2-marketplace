@@ -6,9 +6,11 @@ import subprocess
 from pathlib import Path
 from typing import Any, Final
 
-import delegate
 import agent_rules
+import approvals
+import delegate
 import ownership_audit
+import profiles
 import roster
 from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, lane_env
 import state_io
@@ -29,6 +31,23 @@ WORKER_CONTRACT: Final[str] = (
     "- Do not touch .git, .harness, .claude, .codex, .grok or .cursor.\n"
     "- End with a short summary of what changed.\n")
 COMPLEXITY_BY_TIER: Final[dict[str, str]] = {"economy": "mechanical"}
+SANDBOX_KIND: Final[str] = "unsafe_no_sandbox"
+APPROVAL_PREFIX: Final[str] = "lane-provider:"
+UNCONTAINED: Final[str] = "no enforced sandbox for lane builds; approve it with `unsafe_no_sandbox`"
+
+
+def containment_denial(agent: str, profile: dict[str, Any], cwd: Path) -> str | None:
+    """Why a non-Claude agent may not build a lane: its profile does not say `laneContained: true` (its builder command locks
+    itself down), and the person has not listed `lane-provider:<agent>` under `unsafe_no_sandbox` in the human approvals file.
+    `laneContained` counts only from the bundled or user layer: a project profile (`.harness/agents`) cannot grant it, and a
+    project override of a contained profile loses it. The approval is only read here; no lane or model writes it."""
+    base: str = str(profile.get("profileName") or profile.get("name") or agent)
+    layers: list[str] = roster.layered_profiles(cwd).layers_of(base)
+    if profile.get("laneContained") is True and profiles.PROJECT not in layers:
+        return None
+    if approvals.is_human_approved(SANDBOX_KIND, APPROVAL_PREFIX + agent, cwd):
+        return None
+    return UNCONTAINED
 
 
 def worker_prompt(manifest: dict[str, Any], lane_id: str, run_root: Path, cwd: Path, send_back: Path | None) -> str:
@@ -75,6 +94,9 @@ def launch_plan(manifest: dict[str, Any], lane_id: str, agent: str, budget: str,
     denied: str | None = tier_denial(manifest, lane_id, agent, budget, cwd)
     if denied is not None:
         raise delegate.DelegationError(f"agent '{agent}': {denied}")
+    uncontained: str | None = containment_denial(agent, profile, cwd)
+    if uncontained is not None:
+        raise delegate.DelegationError(f"agent '{agent}': {uncontained}")
     tier, effort = delegate.builder_recommendation(complexity_of(lane), profile, budget if budget in ("low", "exhausted") else "ok")
     lane_dir: Path = run_root / str(manifest["stamp"]) / lane_id
     prompt_file: Path = write_prompt(lane_dir, worker_prompt(manifest, lane_id, run_root, cwd, send_back))

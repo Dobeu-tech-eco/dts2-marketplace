@@ -15,6 +15,7 @@ _Released 2026-12-12_
 - `lanes.py spawn` picks each lane's agent from the project roster the way `/dt:run` picks builders, so a `/dt:dpp` batch mixes the configured providers. A lane may pin `agent: <name>`, `--resume` reuses the recorded agent, and `rotate_providers: false` under `dpp:` turns it off. Claude stays the fallback.
 - A non-Claude lane is built from `roster.resolve_command`, checked against the lane's owned files, committed by the head and left at `pr-open` with no son gates run, so the head's verifier signs off first. A usage limit parks the lane `provider-unavailable` and the respawn rotates past that agent.
 - Lane builds read their rules and auth from the head checkout, so an untracked config still applies in a lane worktree; an agent whose `max_tier` is below the lane's tier is skipped or refused; lane commits no longer name the agent; a Claude fallback replaces a stale agent in status.json.
+- Lane rotation only picks a non-Claude agent whose bundled profile sets `laneContained: true` (codex, copilot, grok), because a lane runs it with no harness sandbox; any other agent needs the owner's `lane-provider:<agent>` entry under `unsafe_no_sandbox`. A project profile cannot grant the flag, and `launch_plan` refuses an unapproved pin.
 
 ## [5.11.1]
 

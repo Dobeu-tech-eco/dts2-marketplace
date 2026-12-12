@@ -34,7 +34,7 @@ from profiles import PROFILE_DIR, Profiles  # noqa: E402
 API: Final[tuple[str, ...]] = ("claude-api", "codex-api", "grok-api")
 KEY_VARS: Final[dict[str, str]] = {"claude-api": "ANTHROPIC_API_KEY", "codex-api": "CODEX_API_KEY", "grok-api": "XAI_API_KEY"}
 FAKE: Final[str] = "sk-test-FAKE" + "0123456789abcdefghij"
-GROK_SHA: Final[str] = "0e24d10a22a0e804c2df4411dc8caee13ef64d8c0cc0fc6672ff8be35d2ecc45"
+GROK_SHA: Final[str] = "cbd562a58cb8e572e900b7afa08470b0a9fac3934ad74e432a7d47bb642d471f"
 
 
 def script(path: Path, body: str) -> Path:

@@ -404,5 +404,80 @@ class WorkerPathTests(SpawnRig):
         self.assertEqual(self.status()["agent_source"], "resumed")
 
 
+class ContainmentTests(Rig):
+    """A non-Claude agent builds a lane with no harness sandbox or deny hook, so only a profile that sandboxes itself
+    (`laneContained`) rotates in unless the person approved `lane-provider:<agent>` in the human approvals file."""
+
+    ROSTER: str = "roster:\n  - name: claude\n  - name: codex\n  - name: muse\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.install("muse")
+
+    def approve(self, *keys: str) -> None:
+        marker = self.repo / ".claude" / "settings.local.json"
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps({"dts2_approvals": {"unsafe_no_sandbox": list(keys)}}), encoding="utf-8")
+
+    def test_an_uncontained_agent_is_skipped_by_default(self) -> None:
+        picked = self.pick(self.manifest("a", "b", "c"), "c")
+        self.assertEqual(picked["eligible"], ["claude", "codex"])
+        reasons = {s["name"]: s["reason"] for s in picked["skipped"]}
+        self.assertEqual(reasons["muse"], "no enforced sandbox for lane builds; approve it with `unsafe_no_sandbox`")
+
+    def test_the_owner_approval_makes_it_eligible(self) -> None:
+        self.approve("lane-provider:muse")
+        self.assertEqual(self.pick(self.manifest("a"), "a")["eligible"], ["claude", "codex", "muse"])
+
+    def test_an_approval_for_another_agent_or_key_does_not_count(self) -> None:
+        self.approve("lane-provider:codex", "muse", "a")
+        self.assertNotIn("muse", self.pick(self.manifest("a"), "a")["eligible"])
+
+    def test_a_contained_bundled_profile_needs_no_approval(self) -> None:
+        picked = self.pick(self.manifest("a"), "a")
+        self.assertIn("codex", picked["eligible"])
+        self.assertNotIn("codex", {s["name"] for s in picked["skipped"]})
+
+    def test_launch_plan_refuses_an_unapproved_uncontained_pin(self) -> None:
+        manifest = self.manifest("a", a="muse")
+        self.assertNotIn("muse", self.pick(manifest, "a")["eligible"])
+        worktree = self.root / "wt"
+        worktree.mkdir()
+        with self.assertRaises(delegate.DelegationError) as caught:
+            worker.launch_plan(manifest, "a", "muse", "", worktree, self.repo, self.runs.resolve(), None)
+        self.assertIn("unsafe_no_sandbox", str(caught.exception))
+
+    def test_launch_plan_builds_the_approved_uncontained_pin(self) -> None:
+        self.approve("lane-provider:muse")
+        worktree = self.root / "wt"
+        worktree.mkdir()
+        (self.runs / STAMP / "a").mkdir(parents=True)
+        plan = worker.launch_plan(self.manifest("a", a="muse"), "a", "muse", "", worktree, self.repo, self.runs.resolve(), None)
+        self.assertTrue(plan["argv"])
+
+    def test_a_project_profile_cannot_grant_lane_contained(self) -> None:
+        agents = self.repo / ".harness" / "agents"
+        agents.mkdir()
+        (agents / "muse.json").write_text(json.dumps({"name": "muse", "laneContained": True}), encoding="utf-8")
+        trusted = self.root / "trusted-projects"
+        trusted.write_text(f"{self.repo.resolve()}\n", encoding="utf-8")
+        for listed in (False, True):  # an untrusted project has the key stripped; a trusted one is still not read
+            with self.subTest(trusted=listed), mock.patch("profiles.trusted_projects_file", return_value=trusted if listed else self.root / "none"):
+                self.assertNotIn("muse", self.pick(self.manifest("a"), "a")["eligible"])
+
+    def test_a_project_override_of_a_contained_profile_loses_the_flag(self) -> None:
+        agents = self.repo / ".harness" / "agents"
+        agents.mkdir()
+        (agents / "codex.json").write_text(json.dumps({"name": "codex", "notes": ["tweaked"]}), encoding="utf-8")
+        picked = self.pick(self.manifest("a"), "a")
+        self.assertNotIn("codex", picked["eligible"])
+        self.assertTrue(any(s["name"] == "codex" for s in picked["skipped"]))
+
+    def test_lane_contained_is_a_bundled_flag_on_exactly_the_sandboxed_profiles(self) -> None:
+        bundled = {p.stem for p in (PLUGIN_ROOT / "profiles" / "agents").glob("*.json")
+                   if json.loads(p.read_text(encoding="utf-8")).get("laneContained") is True}
+        self.assertEqual(bundled, {"codex", "copilot", "grok"})
+
+
 if __name__ == "__main__":
     unittest.main()

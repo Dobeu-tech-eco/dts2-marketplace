@@ -16,7 +16,7 @@ from model_call import read_block
 
 from .common import STATUS_NAME
 from .records import append_ledger, merge_json, read_json_object
-from .worker import tier_denial
+from .worker import containment_denial, tier_denial
 
 CLAUDE: Final[str] = "claude"
 BLOCK_DPP: Final[str] = "dpp"
@@ -47,7 +47,8 @@ def result_of(agent: str, source: str, skipped: list[dict[str, str]], eligible: 
 def lane_agents(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, str]]:
     """(eligible agents in roster order, skipped as {name, reason}, budget by agent). Eligible: the roster enables the agent for
     the build task class, it holds the builder role, it runs live (a handoff or IDE agent cannot be launched), it needs no API
-    key (a lane never puts a key in an argv) and the probe finds it usable (installed, logged in, not cooling, not exhausted)."""
+    key (a lane never puts a key in an argv), the probe finds it usable (installed, logged in, not cooling, not exhausted) and
+    a non-Claude agent sandboxes itself (`laneContained`) or the person approved `lane-provider:<agent>`."""
     config: Path = cwd / state_io.CONFIG_REL
     entries: list[dict[str, Any]] = roster.read_roster(config)
     profiles: dict[str, dict[str, Any]] = roster.load_profiles(cwd)
@@ -70,6 +71,8 @@ def lane_agents(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, s
             reason = "API-key agent: a lane never launches a keyed provider"
         elif name not in probed["usable"]:
             reason = why_dropped.get(name, "not usable")
+        elif name != CLAUDE:
+            reason = containment_denial(name, profile, cwd)
         if reason is None:
             eligible.append(name)
         else:
