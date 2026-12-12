@@ -27,8 +27,8 @@ from unattended import recorded_relaxed_targets, relax_unattended_sandbox, resto
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
-from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_PROVIDER, REASON_RUNNING, REASON_SANDBOX, REASON_SCOPE, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
-from .leases import gc_leases
+from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_PROVIDER, REASON_RUNNING, REASON_SANDBOX, REASON_SCOPE, REASON_SHUTDOWN, REASON_STALE, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, LEASE_NAME, binary, find_lane, run, son_model
+from .leases import gc_leases, lease_epoch, read_lease
 from .merge import inside_son, son_refusal
 from .phases import flush_son_transitions, status_for_write, transition
 from .planner import latest_send_back, read_setting, send_back_number, son_command
@@ -391,10 +391,11 @@ def block(runs_dir: Path, stamp: str, lane_id: str, reason: str, detail: str) ->
 
 
 def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, agent: str, cwd: Path, call: dict[str, Any],
-                   eligible: list[str], manifest: dict[str, Any]) -> tuple[str | None, str, bool]:
+                   eligible: list[str], manifest: dict[str, Any], epoch: int) -> tuple[str | None, str, bool]:
     """(reason, detail, blocked) a finished non-Claude builder leaves the lane in. Reason None with blocked False is committed and
     at pr-open; blocked True is a scope refusal already written. A usage limit drops the agent for the run (the cooldown is
-    recorded by `roster.classify_dispatch`) and the respawn rotates past it."""
+    recorded by `roster.classify_dispatch`) and the respawn rotates past it. `epoch` is the lease epoch the builder launched under:
+    when an amend has replaced the lease since, the build is obsolete and nothing is committed (the lane blocks `stale-epoch`)."""
     profile: dict[str, Any] | None = roster.agent_profile(agent, cwd / state_io.CONFIG_REL)
     verdict: dict[str, Any] = roster.classify_dispatch(agent, "builder", f"{call['stdout']}\n{call['stderr']}", int(call["code"]),
                                                        profile, eligible)
@@ -410,6 +411,11 @@ def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, age
         return REASON_ERROR, f"{agent} finished but `git status` failed in {worktree}", False
     if not changed:
         return REASON_NO_STATUS, f"{agent} exited cleanly but changed no files", False
+    current: int = lease_epoch(read_lease(runs_dir / stamp / lane_id / LEASE_NAME))
+    if current != epoch:
+        text = f"{agent} built under lease epoch {epoch} but the lane is now at epoch {current}; nothing was committed"
+        block(runs_dir, stamp, lane_id, REASON_STALE, text)
+        return REASON_STALE, text, True
     problem: str | None = scope_problem(find_lane(manifest, lane_id), changed)
     if problem is not None:
         text: str = f"{agent} changed files the lane does not own ({problem}); nothing was committed"
@@ -418,7 +424,12 @@ def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, age
     failed: str | None = commit_lane(worktree, lane_id)
     if failed is not None:
         return REASON_ERROR, failed, False
-    transition(runs_dir, stamp, lane_id, PHASE_PR_OPEN, extra={"detail": PR_OPEN_DETAIL.format(agent=agent)})
+    moved: dict[str, Any] = transition(runs_dir, stamp, lane_id, PHASE_PR_OPEN, extra={"detail": PR_OPEN_DETAIL.format(agent=agent)},
+                                       epoch=epoch)
+    if moved.get("stale"):  # an amend landed between the check and the commit: the lane keeps the new epoch, not this build
+        text = f"{agent}'s build was superseded by an amend at commit time: {moved['detail']}"
+        block(runs_dir, stamp, lane_id, REASON_STALE, text)
+        return REASON_STALE, text, True
     return None, PR_OPEN_DETAIL.format(agent=agent), False
 
 
@@ -460,7 +471,7 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
     if cost is not None:
         note_spend(cwd, agent, cost, f"{stamp}/{lane_id}")
     write_son_metadata(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time()), **dict.fromkeys(PID_KEYS)})
-    reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest)
+    reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest, int(plan["epoch"]))
     write_exit(lane_dir, call, None, reason)
     try:
         son_process_path(lane_dir).unlink(missing_ok=True)

@@ -350,6 +350,30 @@ class WorkerPathTests(SpawnRig):
         self.assertIn("elsewhere.py", status["detail"])
         self.assertEqual(git(self.worktree, "log", "-1", "--format=%s"), "init")
 
+    def test_an_amend_during_the_build_refuses_the_obsolete_result(self) -> None:
+        from lanes import leases
+        from lanes.amend import amend_lane
+        manifest_path = self.root / "manifest.json"
+        self.manifest_data["lanes"][1]["files"] = ["c.py"]
+        manifest_path.write_text(json.dumps(self.manifest_data), encoding="utf-8")
+        self.assertEqual(leases.lease(self.manifest_data, "a", self.runs, self.repo, False)["epoch"], 1)
+        real_invoke = supervisor.invoke
+
+        def amend_then_build(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            out = amend_lane(manifest_path, "a", self.runs, self.repo, False, {"set_files": ["b.py"]})
+            self.assertEqual((out["ok"], out["epoch"]), (True, 2), out)
+            return real_invoke(*args, **kwargs)  # the old builder still edits a.py
+
+        with mock.patch.object(supervisor, "invoke", side_effect=amend_then_build):
+            result = self.spawn()
+        self.assertFalse(result["ok"], result)
+        self.assertEqual(result["reason"], "stale-epoch")
+        status = self.status()
+        self.assertEqual((status["status"], status["reason"]), ("blocked", "stale-epoch"))
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s"), "init", "the obsolete build is not committed")
+        self.assertIn("a.py", git(self.worktree, "status", "--porcelain"), "its changes stay uncommitted for the head")
+        self.assertNotEqual(status["status"], "pr-open")
+
     def test_a_clean_exit_with_no_change_parks_the_lane(self) -> None:
         self.set_mode("quiet")
         result = self.spawn()

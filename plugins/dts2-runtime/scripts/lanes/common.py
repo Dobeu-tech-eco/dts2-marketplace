@@ -107,6 +107,7 @@ REASON_RUNNING: Final[str] = "running"
 REASON_SHUTDOWN: Final[str] = "shutdown"
 REASON_ORPHANED: Final[str] = "orphaned"
 REASON_PROVIDER: Final[str] = "provider-unavailable"  # a non-Claude lane agent hit its usage limit; the respawn rotates past it
+REASON_STALE: Final[str] = "stale-epoch"  # a non-Claude builder finished after an amend replaced the lane lease; its build is obsolete
 REASON_SCOPE: Final[str] = "scope"  # a non-Claude lane agent changed files outside the lane's owned files
 COST_CLAUDE: Final[str] = "claude"
 COST_NONE: Final[str] = "none"

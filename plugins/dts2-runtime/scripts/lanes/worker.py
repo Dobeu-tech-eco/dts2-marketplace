@@ -110,6 +110,7 @@ def launch_plan(manifest: dict[str, Any], lane_id: str, agent: str, budget: str,
     if is_unattended(cwd):
         env[ENV_VAR] = "1"
     return {"argv": [plan["binary"], *plan["argv"][1:]], "env": env, "stdin_text": stdin_text(stdin), "tier": tier,
+            "epoch": int(env[SON_LEASE_EPOCH]),
             "effort": plan.get("effort"), "model": plan.get("model"), "prompt_file": prompt_file}
 
 
