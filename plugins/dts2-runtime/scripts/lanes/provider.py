@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 from typing import Any, Final
 
+import delegate
 import failover
 import roster
 import state_io
@@ -15,6 +16,7 @@ from model_call import read_block
 
 from .common import STATUS_NAME
 from .records import append_ledger, merge_json, read_json_object
+from .worker import tier_denial
 
 CLAUDE: Final[str] = "claude"
 BLOCK_DPP: Final[str] = "dpp"
@@ -28,7 +30,7 @@ SOURCE_FALLBACK: Final[str] = "fallback"
 BUILDER: Final[str] = "builder"
 BUILD_CLASS: Final[str] = "build"
 PICK_EVENT: Final[str] = "agent-pick"
-READ_ERRORS: Final[tuple[type[Exception], ...]] = (OSError, ValueError, KeyError, TypeError, roster.RosterError,
+READ_ERRORS: Final[tuple[type[Exception], ...]] = (OSError, ValueError, KeyError, TypeError, roster.RosterError, delegate.DelegationError,
                                                    subprocess.SubprocessError)
 
 
@@ -85,6 +87,19 @@ def reason_for(name: str, skipped: list[dict[str, str]]) -> str:
     return next((s["reason"] for s in skipped if s["name"] == name), "not in the roster or not usable")
 
 
+def drop_tier_denied(manifest: dict[str, Any], lane_id: str, cwd: Path, eligible: list[str], skipped: list[dict[str, str]],
+                     budgets: dict[str, str]) -> tuple[list[str], list[dict[str, str]]]:
+    """Move every non-Claude agent whose rules (`max_tier`) refuse this lane's build tier from `eligible` into `skipped`."""
+    kept: list[str] = []
+    for name in eligible:
+        reason: str | None = None if name == CLAUDE else tier_denial(manifest, lane_id, name, budgets.get(name, ""), cwd)
+        if reason is None:
+            kept.append(name)
+        else:
+            skipped = [*skipped, {"name": name, "reason": reason}]
+    return kept, skipped
+
+
 def pick_agent(manifest: dict[str, Any], lane_id: str, cwd: Path, runs_dir: Path, resume: bool = False) -> dict[str, Any]:
     """The agent that builds `lane_id`: {agent, source, skipped, eligible, budgets}. Order of preference: the lane's own
     `agent:` pin, on a resume the agent recorded in status.json, then rotation (the lane's index in the manifest modulo the
@@ -96,6 +111,7 @@ def pick_agent(manifest: dict[str, Any], lane_id: str, cwd: Path, runs_dir: Path
         if names == [CLAUDE]:
             return result_of(CLAUDE, SOURCE_FALLBACK, [], [CLAUDE])
         eligible, skipped, budgets = lane_agents(cwd)
+        eligible, skipped = drop_tier_denied(manifest, lane_id, cwd, eligible, skipped, budgets)
     except READ_ERRORS as exc:
         return result_of(CLAUDE, SOURCE_FALLBACK, [{"name": "roster", "reason": f"{type(exc).__name__}: {exc}"}], [])
     if not eligible:
@@ -122,9 +138,14 @@ def quiet(pick: dict[str, Any]) -> bool:
 
 
 def record_pick(runs_dir: Path, stamp: str, lane_id: str, pick: dict[str, Any]) -> None:
-    """Write the pick into the lane's status.json and the run ledger (`agent-pick`). A quiet pick writes nothing."""
+    """Write the pick into the lane's status.json and the run ledger (`agent-pick`). A quiet pick writes the status only when
+    it replaces a different recorded agent (a stale non-Claude run), and never writes the ledger."""
+    status_path: Path = runs_dir / stamp / lane_id / STATUS_NAME
     if quiet(pick):
+        recorded: Any = read_json_object(status_path).get(AGENT_KEY)
+        if isinstance(recorded, str) and recorded and recorded != pick["agent"]:
+            merge_json(status_path, {AGENT_KEY: pick["agent"], SOURCE_KEY: pick["source"]})
         return
-    merge_json(runs_dir / stamp / lane_id / STATUS_NAME, {AGENT_KEY: pick["agent"], SOURCE_KEY: pick["source"]})
+    merge_json(status_path, {AGENT_KEY: pick["agent"], SOURCE_KEY: pick["source"]})
     append_ledger(runs_dir, stamp, {"lane": lane_id, "event": PICK_EVENT, "agent": pick["agent"], "source": pick["source"],
                                     "skipped": pick["skipped"]})

@@ -415,7 +415,7 @@ def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, age
         text: str = f"{agent} changed files the lane does not own ({problem}); nothing was committed"
         block(runs_dir, stamp, lane_id, REASON_SCOPE, text)
         return REASON_SCOPE, text, True
-    failed: str | None = commit_lane(worktree, lane_id, agent)
+    failed: str | None = commit_lane(worktree, lane_id)
     if failed is not None:
         return REASON_ERROR, failed, False
     transition(runs_dir, stamp, lane_id, PHASE_PR_OPEN, extra={"detail": PR_OPEN_DETAIL.format(agent=agent)})

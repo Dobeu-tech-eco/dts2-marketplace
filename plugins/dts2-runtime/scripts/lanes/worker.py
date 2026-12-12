@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import delegate
+import agent_rules
 import ownership_audit
 import roster
 from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, lane_env
@@ -50,6 +51,17 @@ def complexity_of(lane: dict[str, Any]) -> str:
     return COMPLEXITY_BY_TIER.get(str(lane.get("tier") or DEFAULT_TIER), delegate.DEFAULT_COMPLEXITY)
 
 
+def tier_denial(manifest: dict[str, Any], lane_id: str, agent: str, budget: str, cwd: Path) -> str | None:
+    """Why the agent's rules (its `max_tier`) refuse the tier this lane's build would run at; None when allowed or unknown."""
+    profile: dict[str, Any] | None = roster.agent_profile(agent, cwd / state_io.CONFIG_REL)
+    if profile is None:
+        return None
+    tier: str = delegate.builder_recommendation(complexity_of(find_lane(manifest, lane_id)), profile,
+                                                budget if budget in ("low", "exhausted") else "ok")[0]
+    allowed, reason = agent_rules.permits(roster.launch_rules(profile, cwd)[0], "build", tier)
+    return None if allowed else reason
+
+
 def launch_plan(manifest: dict[str, Any], lane_id: str, agent: str, budget: str, worktree: Path, cwd: Path,
                 run_root: Path, send_back: Path | None) -> dict[str, Any]:
     """{argv, env, stdin_text, tier, effort, prompt_file} for one non-Claude builder. The command, its provider flags and its
@@ -60,10 +72,14 @@ def launch_plan(manifest: dict[str, Any], lane_id: str, agent: str, budget: str,
     profile: dict[str, Any] | None = roster.agent_profile(agent, config)
     if profile is None:
         raise roster.RosterError(f"unknown agent '{agent}'")
+    denied: str | None = tier_denial(manifest, lane_id, agent, budget, cwd)
+    if denied is not None:
+        raise delegate.DelegationError(f"agent '{agent}': {denied}")
     tier, effort = delegate.builder_recommendation(complexity_of(lane), profile, budget if budget in ("low", "exhausted") else "ok")
     lane_dir: Path = run_root / str(manifest["stamp"]) / lane_id
     prompt_file: Path = write_prompt(lane_dir, worker_prompt(manifest, lane_id, run_root, cwd, send_back))
-    plan: dict[str, Any] = roster.resolve_command(profile, "builder", tier, prompt_file, worktree, effort, redact=False)
+    plan: dict[str, Any] = roster.resolve_command(profile, "builder", tier, prompt_file, worktree, effort, redact=False,
+                                                rules_from=cwd)
     if not plan.get("binary"):
         raise roster.RosterError(f"agent '{agent}': '{plan['argv'][0]}' was not found on PATH")
     stdin: Any = plan.get("stdin")
@@ -105,13 +121,13 @@ def scope_problem(lane: dict[str, Any], changed: list[str]) -> str | None:
     return None if result["ok"] else "; ".join(str(v["detail"]) for v in result["violations"])
 
 
-def commit_lane(worktree: Path, lane_id: str, agent: str) -> str | None:
+def commit_lane(worktree: Path, lane_id: str) -> str | None:
     """Commit the worktree on the lane branch; None on success, else why git failed."""
     try:
         added = git(["add", "-A"], worktree)
         if added.returncode != 0:
             return f"git add -A exited {added.returncode}: {added.stderr.strip()[-300:]}"
-        done = git(["-c", NO_HOOKS, "commit", "--no-verify", "-m", f"dts2({lane_id}): build by {agent}"], worktree)
+        done = git(["-c", NO_HOOKS, "commit", "--no-verify", "-m", f"dts2({lane_id}): lane build"], worktree)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"git could not run: {exc}"
     return None if done.returncode == 0 else f"git commit exited {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}"

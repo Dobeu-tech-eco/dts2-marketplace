@@ -22,7 +22,9 @@ sys.path.insert(0, str(SCRIPTS))
 import roster  # noqa: E402
 from lanes import supervisor  # noqa: E402
 from lanes.common import STATUS_NAME  # noqa: E402
-from lanes.provider import pick_agent  # noqa: E402
+from lanes import worker  # noqa: E402
+import delegate  # noqa: E402
+from lanes.provider import pick_agent, record_pick  # noqa: E402
 from lanes.runrecord import update_run  # noqa: E402
 
 STAMP: Final[str] = "20261201-7"
@@ -206,6 +208,43 @@ class PickTests(Rig):
         self.assertTrue(any(s["name"] == "codex" and "recorded" in s["reason"] for s in picked["skipped"]))
 
 
+    CAPPED: str = "roster:\n  - name: claude\n  - name: codex\n    rules:\n      max_tier: economy\n  - name: grok\n"
+
+    def test_agent_capped_below_the_lane_tier_is_skipped_with_the_reason(self) -> None:
+        self.config(self.CAPPED)
+        manifest = self.manifest("a", "b", "c")
+        picks = [self.pick(manifest, lane) for lane in "abc"]
+        self.assertNotIn("codex", [p["agent"] for p in picks])
+        self.assertEqual(picks[0]["eligible"], ["claude", "grok"])
+        (why,) = [s["reason"] for s in picks[0]["skipped"] if s["name"] == "codex"]
+        self.assertIn("max_tier 'economy'", why)
+
+    def test_a_capped_pin_and_a_capped_recorded_agent_are_reassigned(self) -> None:
+        self.config(self.CAPPED)
+        pinned = self.pick(self.manifest("a", a="codex"), "a")
+        self.assertNotEqual(pinned["agent"], "codex")
+        self.assertTrue(any(s["name"] == "codex" and "pinned" in s["reason"] and "max_tier" in s["reason"] for s in pinned["skipped"]))
+        self.write_status("a", agent="codex")
+        resumed = self.pick(self.manifest("a"), "a", resume=True)
+        self.assertNotEqual(resumed["agent"], "codex")
+        self.assertTrue(any(s["name"] == "codex" and "recorded" in s["reason"] for s in resumed["skipped"]))
+
+    def test_a_quiet_fallback_overwrites_a_stale_non_claude_agent(self) -> None:
+        self.config("roster:\n  - name: claude\n")
+        self.write_status("a", agent="codex", agent_source="rotation")
+        picked = self.pick(self.manifest("a"), "a")
+        self.assertEqual(picked["agent"], "claude")
+        record_pick(self.runs, STAMP, "a", picked)
+        status = json.loads((self.runs / STAMP / "a" / STATUS_NAME).read_text(encoding="utf-8"))
+        self.assertEqual((status["agent"], status["agent_source"]), ("claude", "fallback"))
+        self.assertFalse((self.runs / STAMP / "model-ledger.jsonl").exists(), "a quiet pick writes no ledger event")
+
+    def test_a_quiet_fallback_creates_no_status_when_none_exists(self) -> None:
+        self.config("roster:\n  - name: claude\n")
+        record_pick(self.runs, STAMP, "a", self.pick(self.manifest("a"), "a"))
+        self.assertFalse((self.runs / STAMP / "a" / STATUS_NAME).exists())
+
+
 class SpawnRig(Rig):
     """Adds a real git repo, a lane worktree and a pinned preflight, so `supervisor.spawn` runs end to end in-process."""
 
@@ -291,7 +330,9 @@ class WorkerPathTests(SpawnRig):
         status = self.status()
         self.assertEqual((status["status"], status["agent"], status["agent_source"]), ("pr-open", "codex", "rotation"))
         self.assertIn("no son gates ran", status["detail"])
-        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s"), "dts2(a): build by codex")
+        subject = git(self.worktree, "log", "-1", "--format=%s")
+        self.assertEqual(subject, "dts2(a): lane build")
+        self.assertNotIn("codex", subject, "a lane commit never names the agent")
         self.assertEqual(git(self.worktree, "status", "--porcelain"), "")
         events = {e["event"] for e in self.ledger()}
         self.assertTrue({"agent-pick", "son-exit"} <= events, events)
@@ -327,6 +368,28 @@ class WorkerPathTests(SpawnRig):
         again = pick_agent(self.manifest_data, "a", self.repo, self.runs)
         self.assertEqual((again["agent"], again["source"]), ("claude", "rotation"), "the respawn rotates past the cooled agent")
         self.assertTrue(any(s["name"] == "codex" for s in again["skipped"]))
+
+    def test_rules_come_from_the_head_config_when_the_worktree_has_none(self) -> None:
+        self.config("roster:\n  - name: codex\n    rules:\n      no_secrets: true\n      max_tier: frontier\n  - name: claude\n")
+        self.assertFalse((self.worktree / ".harness" / "config.yaml").exists())
+        profile = roster.agent_profile("codex", self.repo / ".harness" / "config.yaml")
+        prompt = self.lane_dir / "p.md"
+        prompt.write_text("x", encoding="utf-8")
+        bare = roster.resolve_command(profile, "builder", "standard", prompt, self.worktree, redact=False)
+        self.assertNotIn("rules", bare, "the worktree alone has no rules to read")
+        head = roster.resolve_command(profile, "builder", "standard", prompt, self.worktree, redact=False, rules_from=self.repo)
+        self.assertIs(head["rules"].get("no_secrets"), True)
+        self.assertIn(str(prompt), head["argv"][-1], "the prompt token still resolves")
+        with mock.patch.object(roster, "resolve_command", wraps=roster.resolve_command) as spy:
+            worker.launch_plan(self.manifest_data, "a", "codex", "", self.worktree, self.repo, self.runs.resolve(), None)
+        self.assertEqual(spy.call_args.kwargs["rules_from"], self.repo)
+        self.assertEqual(spy.call_args.args[4], self.worktree)
+
+    def test_launch_plan_refuses_an_agent_capped_below_the_lane_tier(self) -> None:
+        self.config("roster:\n  - name: codex\n    rules:\n      max_tier: economy\n  - name: claude\n")
+        self.assertIn("max_tier", worker.tier_denial(self.manifest_data, "a", "codex", "", self.repo) or "")
+        with self.assertRaises(delegate.DelegationError):
+            worker.launch_plan(self.manifest_data, "a", "codex", "", self.worktree, self.repo, self.runs.resolve(), None)
 
     def test_resume_relaunches_the_recorded_agent_with_the_send_back(self) -> None:
         self.set_mode("quiet")
