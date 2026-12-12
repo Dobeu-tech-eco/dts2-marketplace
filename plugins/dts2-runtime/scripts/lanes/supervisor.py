@@ -11,8 +11,11 @@ from pathlib import Path
 from typing import Any, Final
 
 import approvals
+import delegate
 import harness_skew
 import portable
+import roster
+import state_io
 from agent_rules import agent_of, record_spend
 from model_call import (
     fallback_used, invoke, is_terminated, parse_result, read_budget,
@@ -24,13 +27,15 @@ from unattended import recorded_relaxed_targets, relax_unattended_sandbox, resto
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
-from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_RUNNING, REASON_SANDBOX, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
+from .common import BUDGET_NAME, COST_CLAUDE, COST_NONE, DEFAULT_PERMISSION_MODE, LaneError, PERMISSION_FIELD, PHASE_BLOCKED, PHASE_INCOMPLETE, PHASE_PR_OPEN, PHASE_STARTING, PID_KEYS, PLUGIN_ROOT, PREFLIGHT_TIMEOUT_S, REASON_BUDGET, REASON_ERROR, REASON_LOOPS, REASON_MAX_TURNS, REASON_NO_STATUS, REASON_OVERLOAD, REASON_PREFLIGHT, REASON_PROVIDER, REASON_RUNNING, REASON_SANDBOX, REASON_SCOPE, REASON_SHUTDOWN, REASON_SKEW, REASON_SLOT, REASON_STALLED, REASON_TIMEOUT, RUN_NAME, SECONDS_PER_MINUTE, SETTLED_PHASES, SON_MODEL, STATUS_NAME, SUBTYPE_MAX_BUDGET, SUBTYPE_MAX_TURNS, TERMINAL_PHASES, TIMEOUT_S, binary, find_lane, run, son_model
 from .leases import gc_leases
 from .merge import inside_son, son_refusal
 from .phases import flush_son_transitions, status_for_write, transition
 from .planner import latest_send_back, read_setting, send_back_number, son_command
+from .provider import AGENT_KEY, CLAUDE, pick_agent, record_pick
 from .records import append_ledger, flush_head_events, lane_lock, ledger_emitter, merge_json, read_json_object, record_head_event
 from .runrecord import read_run, update_run
+from .worker import changed_paths, commit_lane, launch_plan, scope_problem
 from .runstate import attempt_usages, budget_refusal, lane_alive, pid_alive, read_status_files, record_attempts, record_unreported, release_share, reserve_share, spend_state, start_clock
 
 
@@ -317,8 +322,12 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         park(runs_dir, stamp, lane_id, refusal[0], refusal[1])
         return {"ok": False, "lane": lane_id, "reason": refusal[0], "detail": refusal[1]}
     status_path: Path = runs_dir / stamp / lane_id / STATUS_NAME
-    session: Any = read_json_object(status_path).get("session_id") if resume else None
-    if resume and not (isinstance(session, str) and session):
+    pick: dict[str, Any] = pick_agent(manifest, lane_id, cwd, runs_dir, resume)
+    # A Claude session id cannot be resumed by another CLI, nor by Claude after another agent built part of the lane.
+    handed_over: Any = read_json_object(status_path).get(AGENT_KEY) if resume else None
+    resume_session: bool = resume and pick["agent"] == CLAUDE and handed_over in (None, "", CLAUDE)
+    session: Any = read_json_object(status_path).get("session_id") if resume_session else None
+    if resume_session and not (isinstance(session, str) and session):
         park(runs_dir, stamp, lane_id, REASON_ERROR, "no session_id in status.json to resume")
         return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": "no session_id to resume"}
     send_back, send_back_error = latest_send_back(runs_dir.resolve() / stamp / lane_id) if resume else (None, None)
@@ -340,6 +349,12 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
     emit = ledger_emitter(runs_dir, stamp, lane_id, defer_on_failure=True)
     lane_dir: Path = status_path.parent
     try:
+        try:
+            record_pick(runs_dir, stamp, lane_id, pick)
+        except (OSError, LaneError) as exc:
+            print(f"warning: lane {lane_id} agent pick was not recorded: {exc}", file=sys.stderr)
+        if pick["agent"] != CLAUDE:
+            return start_worker(manifest, lane_id, worktree, runs_dir, cwd, pick, resume, send_back, max(left_s, 1.0), emit)
         command: dict[str, Any] = son_command(manifest, lane_id, worktree, cwd, share, session, runs_dir=runs_dir,
                                               send_back=send_back)
         if send_back is not None:
@@ -351,7 +366,7 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         # A resumed blocked lane (e.g. after a needs-install stop) restarts, so its son can report pr-open or done.
         if phase not in SETTLED_PHASES or (resume and phase == PHASE_BLOCKED):
             transition(runs_dir, stamp, lane_id, PHASE_STARTING)
-        argv, env, watcher = prepare_son(command, lane_dir, status_path, cwd, resume, emit)
+        argv, env, watcher = prepare_son(command, lane_dir, status_path, cwd, resume_session, emit)
         agent: str | None = agent_of(env, argv)
         call: dict[str, Any] = invoke(argv, worktree, max(left_s, 1.0), f"son:{lane_id}", emit, root=cwd,
                                       halt_on_session=True, env=env, on_line=watcher.feed,
@@ -363,6 +378,109 @@ def start_son(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: 
         return finish_son(runs_dir, stamp, lane_id, worktree, call, parsed, cwd, agent)
     finally:
         release_share(runs_dir, stamp, lane_id)
+
+
+HEARTBEAT_EVERY_S: Final[int] = 30
+PR_OPEN_DETAIL: Final[str] = "built by {agent}; no son gates ran: the head's verifier must sign off before merge-go"
+
+
+def block(runs_dir: Path, stamp: str, lane_id: str, reason: str, detail: str) -> None:
+    """End a lane as blocked (its changes stay uncommitted in the worktree for the head to read) with the reason on record."""
+    transition(runs_dir, stamp, lane_id, PHASE_BLOCKED, reason=reason, extra={"detail": detail, "parked_at": int(time.time())})
+    record_head_event(runs_dir, stamp, lane_id, {"event": "park", "reason": reason, "detail": detail}, needs_son_status=True)
+
+
+def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, agent: str, cwd: Path, call: dict[str, Any],
+                   eligible: list[str], manifest: dict[str, Any]) -> tuple[str | None, str, bool]:
+    """(reason, detail, blocked) a finished non-Claude builder leaves the lane in. Reason None with blocked False is committed and
+    at pr-open; blocked True is a scope refusal already written. A usage limit drops the agent for the run (the cooldown is
+    recorded by `roster.classify_dispatch`) and the respawn rotates past it."""
+    profile: dict[str, Any] | None = roster.agent_profile(agent, cwd / state_io.CONFIG_REL)
+    verdict: dict[str, Any] = roster.classify_dispatch(agent, "builder", f"{call['stdout']}\n{call['stderr']}", int(call["code"]),
+                                                       profile, eligible)
+    detail: str = f"{agent}: exit {call['code']}, {call['retries']} retries"
+    if verdict["dropForRun"]:
+        reset: Any = verdict.get("resetAt")
+        return REASON_PROVIDER, f"{agent} is unavailable ({verdict['reason']}" + (f", resets {reset}" if reset else "") + ")", False
+    reason: str | None = exit_reason(call, None)
+    if reason is not None:
+        return reason, detail, False
+    changed: list[str] | None = changed_paths(worktree)
+    if changed is None:
+        return REASON_ERROR, f"{agent} finished but `git status` failed in {worktree}", False
+    if not changed:
+        return REASON_NO_STATUS, f"{agent} exited cleanly but changed no files", False
+    problem: str | None = scope_problem(find_lane(manifest, lane_id), changed)
+    if problem is not None:
+        text: str = f"{agent} changed files the lane does not own ({problem}); nothing was committed"
+        block(runs_dir, stamp, lane_id, REASON_SCOPE, text)
+        return REASON_SCOPE, text, True
+    failed: str | None = commit_lane(worktree, lane_id, agent)
+    if failed is not None:
+        return REASON_ERROR, failed, False
+    transition(runs_dir, stamp, lane_id, PHASE_PR_OPEN, extra={"detail": PR_OPEN_DETAIL.format(agent=agent)})
+    return None, PR_OPEN_DETAIL.format(agent=agent), False
+
+
+def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_dir: Path, cwd: Path, pick: dict[str, Any],
+                 resume: bool, send_back: Path | None, left_s: float, emit: Any) -> dict[str, Any]:
+    """Build one lane with a non-Claude roster agent (the `/dt:run` builder seat): the launch comes from
+    `roster.resolve_command` (the provider's own sandbox flags, a scrubbed env), the process from `invoke`. The head commits the
+    work itself after the ownership check; no son gates ran, so the lane ends at pr-open and the head's verifier signs off."""
+    stamp: str = str(manifest["stamp"])
+    agent: str = str(pick["agent"])
+    status_path: Path = runs_dir / stamp / lane_id / STATUS_NAME
+    lane_dir: Path = status_path.parent
+    merge_json(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time())})
+    phase: Any = read_json_object(status_path).get("status")
+    if phase not in SETTLED_PHASES or (resume and phase == PHASE_BLOCKED):
+        transition(runs_dir, stamp, lane_id, PHASE_STARTING)
+    try:
+        plan: dict[str, Any] = launch_plan(manifest, lane_id, agent, str(pick["budgets"].get(agent, "")), worktree, cwd,
+                                           runs_dir.resolve(), send_back)
+    except (roster.RosterError, delegate.DelegationError, OSError) as exc:
+        return refuse_worker(runs_dir, stamp, lane_id, f"{agent} cannot take the builder seat: {exc}")
+    if reap_old_group(lane_dir):
+        emit({"event": "reaped", "detail": "stopped a process group left by the previous builder"})
+    clear_exit(lane_dir)
+    merge_json(status_path, {"worker_tier": plan["tier"], "worker_effort": plan["effort"], "worker_model": plan["model"]})
+    beat_at: list[float] = [0.0]
+
+    def beat(_line: str) -> bool:
+        if time.time() - beat_at[0] >= HEARTBEAT_EVERY_S:
+            beat_at[0] = time.time()
+            write_son_metadata(status_path, {"heartbeat": int(time.time())})
+        return False
+
+    call: dict[str, Any] = invoke(plan["argv"], worktree, left_s, f"son:{lane_id}", emit, root=cwd, env=plan["env"],
+                                  stdin_text=plan["stdin_text"], on_line=beat,
+                                  on_start=lambda pid: start_record(status_path, lane_dir, pid))
+    record_unreported(runs_dir, stamp, lane_id)  # a non-Claude CLI prints no cost: one round, one unreported call
+    cost: float | None = roster.cost_of(call["stdout"])
+    if cost is not None:
+        note_spend(cwd, agent, cost, f"{stamp}/{lane_id}")
+    write_son_metadata(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time()), **dict.fromkeys(PID_KEYS)})
+    reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest)
+    write_exit(lane_dir, call, None, reason)
+    try:
+        son_process_path(lane_dir).unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"warning: could not remove the builder's process record: {exc}", file=sys.stderr)
+    if reason is not None and not blocked:
+        park(runs_dir, stamp, lane_id, reason, detail)
+    record_head_event(runs_dir, stamp, lane_id, {"event": "son-exit", "agent": agent, "code": call["code"], "reason": reason,
+                                               "cost_usd": cost, "charged_usd": cost, "cost_known": cost is not None,
+                                               "retries": call["retries"]}, needs_son_status=True)
+    flush_head_events(runs_dir, stamp)
+    return {"ok": reason is None, "lane": lane_id, "reason": reason, "exit": call["code"], "agent": agent, "session_id": None,
+            "cost_usd": cost, "charged_usd": cost, "cost_known": cost is not None, "fallback_model": None,
+            "retries": call["retries"], "detail": detail}
+
+
+def refuse_worker(runs_dir: Path, stamp: str, lane_id: str, detail: str) -> dict[str, Any]:
+    """A non-Claude builder that cannot be launched parks the lane; the respawn picks another agent."""
+    park(runs_dir, stamp, lane_id, REASON_ERROR, detail)
+    return {"ok": False, "lane": lane_id, "reason": REASON_ERROR, "detail": detail}
 
 
 def refuse_resume(runs_dir: Path, stamp: str, lane_id: str, detail: str) -> dict[str, Any]:

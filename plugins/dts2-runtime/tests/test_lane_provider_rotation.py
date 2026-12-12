@@ -1,0 +1,345 @@
+"""`lanes.py spawn` honors the project roster: lanes of one batch rotate over the eligible providers, a cooled-down or missing
+agent is skipped, a lane may pin its agent, and a non-Claude lane is launched from `roster.resolve_command`, scope-checked and
+committed by the head. Every agent is a fake binary; nothing real runs."""
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Final
+from unittest import mock
+
+from helpers import PLUGIN_ROOT
+
+SCRIPTS: Final[Path] = PLUGIN_ROOT / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import roster  # noqa: E402
+from lanes import supervisor  # noqa: E402
+from lanes.common import STATUS_NAME  # noqa: E402
+from lanes.provider import pick_agent  # noqa: E402
+from lanes.runrecord import update_run  # noqa: E402
+
+STAMP: Final[str] = "20261201-7"
+VERSION: Final[str] = "2.1.250"
+GIT_ENV: Final[dict[str, str]] = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+                                  "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com"}
+STATUS_OK: Final[str] = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
+FAKE_CLAUDE: Final[str] = f'#!/usr/bin/env python3\nimport sys\nif "--version" in sys.argv:\n    print("{VERSION} (Claude Code)")\n'
+# A builder CLI that reads `mode` beside itself: ok writes an owned file, scope writes a foreign one, quiet changes nothing,
+# limit prints a usage-limit error. It logs argv, stdin and the env keys it saw.
+FAKE_BUILDER: Final[str] = r'''#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+here = Path(__file__).resolve().parent
+if "login" in sys.argv or "--version" in sys.argv or "status" in sys.argv or "version" in sys.argv:
+    sys.exit(0)
+mode = (here / "mode").read_text().strip() if (here / "mode").exists() else "ok"
+stdin = sys.stdin.read()
+with open(here / "calls.jsonl", "a") as log:
+    log.write(json.dumps({"argv": sys.argv[1:], "cwd": os.getcwd(), "stdin": stdin, "env": dict(os.environ)}) + "\n")
+if mode == "limit":
+    sys.stderr.write("API error 429\nYou have hit your usage limit. Try again later.\n")
+    sys.exit(1)
+if mode == "ok":
+    Path("a.py").write_text("print('built')\n")
+if mode == "scope":
+    Path("a.py").write_text("print('built')\n")
+    Path("elsewhere.py").write_text("print('outside')\n")
+print("summary: changed a.py")
+'''
+
+
+def git(cwd: Path, *args: str) -> str:
+    done = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, check=True, env={**os.environ, **GIT_ENV})
+    return done.stdout.strip()
+
+
+class Rig(unittest.TestCase):
+    """A temp repo with a roster, fake agent binaries on the probe path and an isolated cooldown store."""
+
+    ROSTER: str = "roster:\n  - name: claude\n  - name: codex\n  - name: grok\n"
+
+    def setUp(self) -> None:
+        self.root = Path(tempfile.mkdtemp(prefix="dts2-lane-rot-"))
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.repo = self.root / "repo"
+        (self.repo / ".harness").mkdir(parents=True)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in ("claude", "codex", "grok"):
+            self.install(name)
+        (self.bin / "claude").write_text(FAKE_CLAUDE, encoding="utf-8")
+        self.cooldowns = self.root / "agent-status.json"
+        self.runs = self.repo / ".harness" / "runs"
+        patcher = mock.patch.dict(os.environ, {
+            "DTS2_PROBE_PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "DTS2_AGENT_STATUS": str(self.cooldowns),
+            "DTS2_USER_AGENTS_DIR": str(self.root / "no-user-agents"), "DTS2_CLAUDE_BIN": str(self.bin / "claude"),
+            "PATH": f"{self.bin}{os.pathsep}{os.environ.get('PATH', '')}", "ANTHROPIC_API_KEY": "sk-ant-should-never-reach-a-worker",
+            "DTS2_HOME": str(self.root / "home"), **GIT_ENV})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.config(self.ROSTER)
+
+    def install(self, name: str, body: str = FAKE_BUILDER) -> None:
+        path = self.bin / name
+        path.write_text(body, encoding="utf-8")
+        path.chmod(0o755)
+
+    def config(self, text: str) -> None:
+        (self.repo / ".harness" / "config.yaml").write_text(text, encoding="utf-8")
+
+    def manifest(self, *ids: str, **pins: str) -> dict[str, Any]:
+        lanes = [{"id": i, "item": f"S-{i}", "files": ["a.py"], "ids": {}, "depends_on": [], "tier": "standard",
+                  **({"agent": pins[i]} if i in pins else {})} for i in ids]
+        return {"stamp": STAMP, "base": "abc", "scope": "single", "lanes": lanes}
+
+    def cool(self, name: str) -> None:
+        reset = (datetime.now(timezone.utc) + timedelta(hours=3)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.cooldowns.write_text(json.dumps({"version": 1, "agents": {name: {"reset_at": reset, "reason": "usage limit"}}}))
+
+    def pick(self, manifest: dict[str, Any], lane: str, resume: bool = False) -> dict[str, Any]:
+        return pick_agent(manifest, lane, self.repo, self.runs, resume)
+
+
+class PickTests(Rig):
+    def test_lanes_rotate_over_the_eligible_agents_in_roster_order(self) -> None:
+        manifest = self.manifest("a", "b", "c", "d")
+        picks = [self.pick(manifest, lane) for lane in "abcd"]
+        self.assertEqual([p["agent"] for p in picks], ["claude", "codex", "grok", "claude"])
+        self.assertEqual({p["source"] for p in picks}, {"rotation"})
+        self.assertEqual(picks[0]["eligible"], ["claude", "codex", "grok"])
+
+    def test_two_eligible_agents_alternate(self) -> None:
+        (self.bin / "grok").unlink()
+        manifest = self.manifest("a", "b", "c")
+        self.assertEqual([self.pick(manifest, lane)["agent"] for lane in "abc"], ["claude", "codex", "claude"])
+
+    def test_cooled_down_agent_is_skipped(self) -> None:
+        self.cool("codex")
+        manifest = self.manifest("a", "b", "c")
+        picks = [self.pick(manifest, lane) for lane in "abc"]
+        self.assertEqual([p["agent"] for p in picks], ["claude", "grok", "claude"])
+        self.assertEqual(picks[0]["eligible"], ["claude", "grok"])
+        self.assertIn("codex", [s["name"] for s in picks[0]["skipped"]])
+
+    def test_agent_that_is_not_installed_is_skipped_with_its_reason(self) -> None:
+        (self.bin / "grok").unlink()
+        picked = self.pick(self.manifest("a"), "a")
+        self.assertEqual(picked["eligible"], ["claude", "codex"])
+        self.assertEqual([s for s in picked["skipped"] if s["name"] == "grok"], [{"name": "grok", "reason": "not installed"}])
+
+    def test_agent_the_probe_finds_unusable_is_skipped(self) -> None:
+        fake = {"usable": ["claude", "grok"], "dropped": [{"name": "codex", "reason": "not logged in"}],
+                "agents": {n: {"budget": "unknown"} for n in ("claude", "codex", "grok")}}
+        with mock.patch.object(roster, "probe", return_value=fake):
+            picked = self.pick(self.manifest("a", "b"), "b")
+        self.assertEqual((picked["agent"], picked["eligible"]), ("grok", ["claude", "grok"]))
+        self.assertIn({"name": "codex", "reason": "not logged in"}, picked["skipped"])
+
+    def test_handoff_and_key_agents_are_never_eligible(self) -> None:
+        self.config("roster:\n  - name: claude\n  - name: antigravity\n  - name: claude-api\n")
+        picked = self.pick(self.manifest("a", "b"), "b")
+        self.assertEqual((picked["agent"], picked["eligible"]), ("claude", ["claude"]))
+        reasons = {s["name"]: s["reason"] for s in picked["skipped"]}
+        self.assertIn("handoff", reasons["antigravity"])
+        self.assertIn("claude-api", reasons)  # an API-key agent is refused by its own rules or by the key rule
+
+    def test_no_roster_means_claude(self) -> None:
+        (self.repo / ".harness" / "config.yaml").unlink()
+        picked = self.pick(self.manifest("a", "b"), "b")
+        self.assertEqual((picked["agent"], picked["source"], picked["skipped"]), ("claude", "fallback", []))
+
+    def test_a_claude_only_roster_is_the_fallback_without_probing(self) -> None:
+        self.config("roster:\n  - name: claude\n")
+        with mock.patch.object(roster, "probe", side_effect=AssertionError("must not probe")):
+            self.assertEqual(self.pick(self.manifest("a"), "a")["source"], "fallback")
+
+    def test_a_failing_probe_never_crashes_the_pick(self) -> None:
+        with mock.patch.object(roster, "probe", side_effect=OSError("disk gone")):
+            picked = self.pick(self.manifest("a", "b"), "b")
+        self.assertEqual((picked["agent"], picked["source"]), ("claude", "fallback"))
+        self.assertIn("disk gone", picked["skipped"][0]["reason"])
+
+    def test_nothing_eligible_falls_back_to_claude_even_outside_the_roster(self) -> None:
+        self.config("roster:\n  - name: codex\n")
+        (self.bin / "codex").unlink()
+        picked = self.pick(self.manifest("a"), "a")
+        self.assertEqual((picked["agent"], picked["source"]), ("claude", "fallback"))
+
+    def test_pinned_agent_is_honored_when_eligible(self) -> None:
+        picked = self.pick(self.manifest("a", "b", b="grok"), "b")
+        self.assertEqual((picked["agent"], picked["source"]), ("grok", "pinned"))
+
+    def test_pinned_agent_that_is_ineligible_is_skipped_and_rotation_continues(self) -> None:
+        self.cool("grok")
+        picked = self.pick(self.manifest("a", "b", b="grok"), "b")
+        self.assertEqual((picked["agent"], picked["source"]), ("codex", "rotation"))
+        self.assertTrue(any(s["name"] == "grok" and "pinned" in s["reason"] for s in picked["skipped"]), picked["skipped"])
+
+    def test_rotate_providers_false_keeps_every_lane_on_claude(self) -> None:
+        self.config(self.ROSTER + "dpp:\n  rotate_providers: false\n")
+        manifest = self.manifest("a", "b", "c")
+        self.assertEqual([self.pick(manifest, lane)["agent"] for lane in "abc"], ["claude"] * 3)
+
+    def write_status(self, lane: str, **fields: Any) -> None:
+        path = self.runs / STAMP / lane / STATUS_NAME
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"lane": lane, **fields}), encoding="utf-8")
+
+    def test_resume_reuses_the_recorded_agent(self) -> None:
+        self.write_status("a", agent="grok")
+        picked = self.pick(self.manifest("a", "b"), "a", resume=True)
+        self.assertEqual((picked["agent"], picked["source"]), ("grok", "resumed"))
+        self.assertEqual(self.pick(self.manifest("a", "b"), "a")["agent"], "claude", "a fresh spawn rotates")
+
+    def test_resume_rotates_when_the_recorded_agent_is_cooling(self) -> None:
+        self.write_status("a", agent="codex")
+        self.cool("codex")
+        picked = self.pick(self.manifest("a"), "a", resume=True)
+        self.assertEqual((picked["agent"], picked["source"]), ("claude", "rotation"))
+        self.assertTrue(any(s["name"] == "codex" and "recorded" in s["reason"] for s in picked["skipped"]))
+
+
+class SpawnRig(Rig):
+    """Adds a real git repo, a lane worktree and a pinned preflight, so `supervisor.spawn` runs end to end in-process."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.config("roster:\n  - name: codex\n  - name: claude\n  - name: grok\nsupervisor:\n  retry_max: 1\n  backoff_base_s: 0.01\n  backoff_cap_s: 0.01\n")
+        git(self.repo, "init", "-q", "-b", "main")
+        (self.repo / "a.py").write_text("print('start')\n", encoding="utf-8")
+        (self.repo / ".gitignore").write_text(".harness/\n", encoding="utf-8")
+        git(self.repo, "add", "a.py", ".gitignore")
+        git(self.repo, "commit", "-q", "-m", "init")
+        self.worktree = self.root / "wt-a"
+        git(self.repo, "worktree", "add", "-q", "-b", f"dts2/{STAMP}/lane-a", str(self.worktree))
+        update_run(self.runs, STAMP, {"claude_version": VERSION, "preflight_ok": True, "sandbox_fallback": "test"})
+        self.lane_dir = self.runs / STAMP / "a"
+        self.lane_dir.mkdir(parents=True, exist_ok=True)
+        (self.lane_dir / "brief.md").write_text("# brief\n", encoding="utf-8")
+        self.manifest_data = self.manifest("a", "b")
+
+    def set_mode(self, mode: str) -> None:
+        (self.bin / "mode").write_text(mode, encoding="utf-8")
+
+    def spawn(self, resume: bool = False) -> dict[str, Any]:
+        return supervisor.spawn(self.manifest_data, "a", self.worktree, self.runs, self.repo, resume)
+
+    def calls(self) -> list[dict[str, Any]]:
+        path = self.bin / "calls.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.is_file() else []
+
+    def status(self) -> dict[str, Any]:
+        return json.loads((self.lane_dir / STATUS_NAME).read_text(encoding="utf-8"))
+
+    def ledger(self) -> list[dict[str, Any]]:
+        path = self.runs / STAMP / "model-ledger.jsonl"
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line] if path.is_file() else []
+
+
+class ClaudePathTests(SpawnRig):
+    def test_a_claude_lane_launches_exactly_the_son_command(self) -> None:
+        self.manifest_data = self.manifest("b", "a")  # lane a is the second lane: rotation gives claude
+        self.config("roster:\n  - name: codex\n  - name: claude\n")
+        seen: list[tuple[list[str], dict[str, str]]] = []
+        out = json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "s1", "total_cost_usd": 0.1})
+
+        def fake_invoke(argv: list[str], *_a: Any, **kw: Any) -> dict[str, Any]:
+            seen.append((argv, kw["env"]))
+            return {"code": 0, "stdout": out, "stderr": "", "timed_out": False, "retries": 0, "attempts": 1, "halted_overload": False,
+                    "results": [{"code": 0, "stdout": out, "stderr": ""}]}
+
+        with mock.patch.object(supervisor, "invoke", side_effect=fake_invoke):
+            self.spawn()
+        (argv, env), = seen
+        self.assertEqual(argv[0], str(self.bin / "claude"))
+        prompt = argv[argv.index("-p") + 1]
+        self.assertTrue(prompt.startswith("/dt:autopilot --son "), prompt)
+        self.assertIn("--plugin-dir", argv)
+        self.assertEqual(env["DTS2_SON"], "1")
+        self.assertEqual(self.status()["agent"], "claude")
+        picks = [e for e in self.ledger() if e["event"] == "agent-pick"]
+        self.assertEqual([(e["agent"], e["source"]) for e in picks], [("claude", "rotation")])
+
+
+class WorkerPathTests(SpawnRig):
+    def test_success_builds_with_resolve_command_and_commits_at_pr_open(self) -> None:
+        result = self.spawn()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["agent"], "codex")
+        (call,) = self.calls()
+        self.assertEqual(call["argv"][0], "exec")
+        self.assertIn("workspace-write", call["argv"], "the provider's own sandbox flag comes from its profile")
+        self.assertIn("worker-prompt.md", call["argv"][-1])
+        self.assertEqual(call["cwd"], str(self.worktree))
+        self.assertEqual(call["stdin"], "", "the profile's stdin file is /dev/null")
+        env = call["env"]
+        self.assertEqual(env["DTS2_AGENT"], "codex")
+        self.assertNotIn("ANTHROPIC_API_KEY", env)
+        self.assertEqual(env["DTS2_SON_RUNS_DIR"], self.runs.resolve().as_posix())
+        self.assertIn("PORT", env)
+        prompt = (self.lane_dir / "worker-prompt.md").read_text(encoding="utf-8")
+        self.assertNotIn("/dt:autopilot --son", prompt)
+        self.assertIn(f"Read your brief at {(self.lane_dir / 'brief.md').resolve().as_posix()}", prompt)
+        self.assertIn("Do not commit, push or open pull requests", prompt)
+        status = self.status()
+        self.assertEqual((status["status"], status["agent"], status["agent_source"]), ("pr-open", "codex", "rotation"))
+        self.assertIn("no son gates ran", status["detail"])
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s"), "dts2(a): build by codex")
+        self.assertEqual(git(self.worktree, "status", "--porcelain"), "")
+        events = {e["event"] for e in self.ledger()}
+        self.assertTrue({"agent-pick", "son-exit"} <= events, events)
+        budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(budget["unreported_calls"], 1)
+        self.assertEqual(budget["unknown_calls"], 0)
+
+    def test_a_change_outside_the_owned_files_blocks_the_lane_uncommitted(self) -> None:
+        self.set_mode("scope")
+        result = self.spawn()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "scope")
+        status = self.status()
+        self.assertEqual((status["status"], status["reason"]), ("blocked", "scope"))
+        self.assertIn("elsewhere.py", status["detail"])
+        self.assertEqual(git(self.worktree, "log", "-1", "--format=%s"), "init")
+
+    def test_a_clean_exit_with_no_change_parks_the_lane(self) -> None:
+        self.set_mode("quiet")
+        result = self.spawn()
+        self.assertEqual(result["reason"], "no-final-status")
+        self.assertEqual(self.status()["status"], "incomplete")
+
+    def test_a_usage_limit_parks_provider_unavailable_and_records_a_cooldown(self) -> None:
+        self.set_mode("limit")
+        result = self.spawn()
+        self.assertFalse(result["ok"])
+        self.assertEqual(result["reason"], "provider-unavailable")
+        status = self.status()
+        self.assertEqual((status["status"], status["reason"]), ("incomplete", "provider-unavailable"))
+        self.assertIn("codex", status["detail"])
+        self.assertIn("codex", json.loads(self.cooldowns.read_text(encoding="utf-8"))["agents"])
+        again = pick_agent(self.manifest_data, "a", self.repo, self.runs)
+        self.assertEqual((again["agent"], again["source"]), ("claude", "rotation"), "the respawn rotates past the cooled agent")
+        self.assertTrue(any(s["name"] == "codex" for s in again["skipped"]))
+
+    def test_resume_relaunches_the_recorded_agent_with_the_send_back(self) -> None:
+        self.set_mode("quiet")
+        self.spawn()
+        (self.lane_dir / "send-back-1.md").write_text("fix the formatting\n", encoding="utf-8")
+        self.set_mode("ok")
+        result = self.spawn(resume=True)
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(len(self.calls()), 2)
+        prompt = (self.lane_dir / "worker-prompt.md").read_text(encoding="utf-8")
+        self.assertIn((self.lane_dir / "send-back-1.md").resolve().as_posix(), prompt)
+        self.assertEqual(self.status()["agent_source"], "resumed")
+
+
+if __name__ == "__main__":
+    unittest.main()
