@@ -36,7 +36,7 @@ EXECUTABLE_KEYS: Final[tuple[str, ...]] = (
     "command", "statusCommand", "loginCommand", "roleCommand", "roleCommands", "invocation", "env", "searchPaths",
     "stdin", "headlessFlag", "apiKeyEnv", "rulesFile", "binary", "bin", "path", "cwd",
     "readOnlyCommand", "readOnlyRoles", "budgetFlag", "tierEffort", "apiKeyRef", "homeEnv", "homeFiles",
-    "keyRequired", "leadEligible", "auth", "defaultModel",
+    "keyRequired", "leadEligible", "auth", "defaultModel", "laneContained",
 )
 
 

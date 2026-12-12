@@ -1,0 +1,157 @@
+"""A lane built by a non-Claude roster agent: the prompt, the launch plan, the scope check and the commit. The supervisor
+starts the process (`supervisor.start_worker`); nothing here starts a model."""
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+from typing import Any, Final
+
+import agent_rules
+import approvals
+import delegate
+import ownership_audit
+import profiles
+import roster
+from son_launch import SON_LEASE_EPOCH, SON_RUNS_DIR, lane_env
+import state_io
+from unattended import ENV_VAR, is_unattended
+
+from .common import DEFAULT_TIER, LEASE_NAME, TIMEOUT_S, binary, find_lane, lane_files
+from .leases import lease_epoch, read_lease
+from .planner import son_prompt
+
+PROMPT_NAME: Final[str] = "worker-prompt.md"
+MERGE_STATUS: Final[str] = "MERGE"  # any status but DONE: an empty diff is not an ownership violation
+NO_HOOKS: Final[str] = "core.hooksPath=/dev/null"  # a lane's own hooks never run in the head's commit
+WORKER_CONTRACT: Final[str] = (
+    "\nYou are a builder for this lane, not a lane supervisor.\n"
+    "- Read the brief at the absolute path above and implement only the brief's tasks, inside the brief's owned files.\n"
+    "- Do not commit, push or open pull requests: the head commits your changes.\n"
+    "- Do not install packages or run package lifecycle scripts.\n"
+    "- Do not touch .git, .harness, .claude, .codex, .grok or .cursor.\n"
+    "- End with a short summary of what changed.\n")
+COMPLEXITY_BY_TIER: Final[dict[str, str]] = {"economy": "mechanical"}
+SANDBOX_KIND: Final[str] = "unsafe_no_sandbox"
+APPROVAL_PREFIX: Final[str] = "lane-provider:"
+UNCONTAINED: Final[str] = "no enforced sandbox for lane builds; approve it with `unsafe_no_sandbox`"
+
+
+def containment_denial(agent: str, profile: dict[str, Any], cwd: Path) -> str | None:
+    """Why a non-Claude agent may not build a lane: its profile does not say `laneContained: true` (its builder command locks
+    itself down), and the person has not listed `lane-provider:<agent>` under `unsafe_no_sandbox` in the human approvals file.
+    `laneContained` counts only from the bundled or user layer: a project profile (`.harness/agents`) cannot grant it, and a
+    project override of a contained profile loses it. The approval is only read here; no lane or model writes it."""
+    base: str = str(profile.get("profileName") or profile.get("name") or agent)
+    layers: list[str] = roster.layered_profiles(cwd).layers_of(base)
+    if profile.get("laneContained") is True and profiles.PROJECT not in layers:
+        return None
+    if approvals.is_human_approved(SANDBOX_KIND, APPROVAL_PREFIX + agent, cwd):
+        return None
+    return UNCONTAINED
+
+
+def worker_prompt(manifest: dict[str, Any], lane_id: str, run_root: Path, cwd: Path, send_back: Path | None) -> str:
+    """The son prompt without its `/dt:autopilot --son` skill line, plus the builder contract."""
+    body: str = son_prompt(manifest, lane_id, run_root, cwd, send_back).split("\n", 1)[1]
+    return body.rstrip("\n") + "\n" + WORKER_CONTRACT
+
+
+def write_prompt(lane_dir: Path, text: str) -> Path:
+    path: Path = lane_dir / PROMPT_NAME
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def complexity_of(lane: dict[str, Any]) -> str:
+    """The delegate complexity of a lane: its own `complexity`, else `mechanical` for an economy tier, else normal."""
+    declared: Any = lane.get("complexity")
+    if declared in delegate.COMPLEXITY_ORDER:
+        return str(declared)
+    return COMPLEXITY_BY_TIER.get(str(lane.get("tier") or DEFAULT_TIER), delegate.DEFAULT_COMPLEXITY)
+
+
+def tier_denial(manifest: dict[str, Any], lane_id: str, agent: str, budget: str, cwd: Path) -> str | None:
+    """Why the agent's rules (its `max_tier`) refuse the tier this lane's build would run at; None when allowed or unknown."""
+    profile: dict[str, Any] | None = roster.agent_profile(agent, cwd / state_io.CONFIG_REL)
+    if profile is None:
+        return None
+    tier: str = delegate.builder_recommendation(complexity_of(find_lane(manifest, lane_id)), profile,
+                                                budget if budget in ("low", "exhausted") else "ok")[0]
+    allowed, reason = agent_rules.permits(roster.launch_rules(profile, cwd)[0], "build", tier)
+    return None if allowed else reason
+
+
+def launch_plan(manifest: dict[str, Any], lane_id: str, agent: str, budget: str, worktree: Path, cwd: Path,
+                run_root: Path, send_back: Path | None) -> dict[str, Any]:
+    """{argv, env, stdin_text, tier, effort, prompt_file} for one non-Claude builder. The command, its provider flags and its
+    scrubbed env come from `roster.resolve_command`; the lane's ports, run root and lease epoch are added, no credential is.
+    Raises RosterError or DelegationError when the agent cannot take the seat."""
+    lane: dict[str, Any] = find_lane(manifest, lane_id)
+    config: Path = cwd / state_io.CONFIG_REL
+    profile: dict[str, Any] | None = roster.agent_profile(agent, config)
+    if profile is None:
+        raise roster.RosterError(f"unknown agent '{agent}'")
+    denied: str | None = tier_denial(manifest, lane_id, agent, budget, cwd)
+    if denied is not None:
+        raise delegate.DelegationError(f"agent '{agent}': {denied}")
+    uncontained: str | None = containment_denial(agent, profile, cwd)
+    if uncontained is not None:
+        raise delegate.DelegationError(f"agent '{agent}': {uncontained}")
+    tier, effort = delegate.builder_recommendation(complexity_of(lane), profile, budget if budget in ("low", "exhausted") else "ok")
+    lane_dir: Path = run_root / str(manifest["stamp"]) / lane_id
+    prompt_file: Path = write_prompt(lane_dir, worker_prompt(manifest, lane_id, run_root, cwd, send_back))
+    plan: dict[str, Any] = roster.resolve_command(profile, "builder", tier, prompt_file, worktree, effort, redact=False,
+                                                rules_from=cwd)
+    if not plan.get("binary"):
+        raise roster.RosterError(f"agent '{agent}': '{plan['argv'][0]}' was not found on PATH")
+    stdin: Any = plan.get("stdin")
+    env: dict[str, str] = {**plan["clean_env"], **lane_env(manifest, lane_id, cwd), SON_RUNS_DIR: run_root.as_posix(),
+                           SON_LEASE_EPOCH: str(lease_epoch(read_lease(lane_dir / LEASE_NAME)))}
+    if is_unattended(cwd):
+        env[ENV_VAR] = "1"
+    return {"argv": [plan["binary"], *plan["argv"][1:]], "env": env, "stdin_text": stdin_text(stdin), "tier": tier,
+            "epoch": int(env[SON_LEASE_EPOCH]),
+            "effort": plan.get("effort"), "model": plan.get("model"), "prompt_file": prompt_file}
+
+
+def stdin_text(stdin: Any) -> str | None:
+    """What the plan's stdin file holds (the profile feeds a CLI `/dev/null` so it does not wait for input); None with no stdin."""
+    if not stdin:
+        return None
+    try:
+        return Path(str(stdin)).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def git(args: list[str], worktree: Path) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([*binary("DTS2_GIT_BIN", "git"), *args], cwd=str(worktree), capture_output=True, text=True,
+                          timeout=TIMEOUT_S, check=False)
+
+
+def changed_paths(worktree: Path) -> list[str] | None:
+    """Every path the worktree changed (tracked, staged and untracked, renames as both paths); None when git failed."""
+    try:
+        done = git(["status", "--porcelain", "-z", "--untracked-files=all"], worktree)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return ownership_audit.parse_status_z(done.stdout) if done.returncode == 0 else None
+
+
+def scope_problem(lane: dict[str, Any], changed: list[str]) -> str | None:
+    """None when every changed path is a file the lane owns, else what the ownership audit says."""
+    result: dict[str, Any] = ownership_audit.audit(changed, sorted(lane_files(lane)), None, status=MERGE_STATUS)  # type: ignore[assignment]
+    return None if result["ok"] else "; ".join(str(v["detail"]) for v in result["violations"])
+
+
+def commit_lane(worktree: Path, lane_id: str) -> str | None:
+    """Commit the worktree on the lane branch; None on success, else why git failed."""
+    try:
+        added = git(["add", "-A"], worktree)
+        if added.returncode != 0:
+            return f"git add -A exited {added.returncode}: {added.stderr.strip()[-300:]}"
+        done = git(["-c", NO_HOOKS, "commit", "--no-verify", "-m", f"dts2({lane_id}): lane build"], worktree)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"git could not run: {exc}"
+    return None if done.returncode == 0 else f"git commit exited {done.returncode}: {(done.stderr or done.stdout).strip()[-300:]}"
+

@@ -4,6 +4,7 @@
   "form": "cli",
   "rulesFile": "AGENTS.md",
   "invocation": "live",
+  "laneContained": true,
   "command": [
     "codex",
     "exec"

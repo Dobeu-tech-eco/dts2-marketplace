@@ -795,15 +795,17 @@ def budget_flags(profile: dict[str, Any], rules: dict[str, Any]) -> list[str]:
 def resolve_command(
     profile: dict[str, Any], role: str, tier: str,
     prompt_file: Path | None = None, workspace: Path | None = None,
-    effort: str | None = None, model_override: str | None = None, redact: bool = True,
+    effort: str | None = None, model_override: str | None = None, redact: bool = True, *, rules_from: Path | None = None,
 ) -> dict[str, Any]:
-    """The launch plan for one seat. With `redact` (the default, what `roster.py command` prints) every credential variable in
+    """The launch plan for one seat. `rules_from` is the checkout whose `.harness/config.yaml` holds the rules and the declared
+    auth (a lane worktree lacks an untracked config, so its head passes itself); `{workspace}` and the exec line stay on `workspace`. With `redact` (the default, what `roster.py command` prints) every credential variable in
     `clean_env` reads `<redacted>` and a key-bearing launch goes through `roster.py exec`, so no key is in the output;
     `run_exec` asks for `redact=False` because it hands the real environment to the one child."""
     if not supports_role(profile, role):
         raise RosterError(f"role '{role}' is not supported by agent '{profile['name']}'")
     check_seat_allowed(profile, role, profile["name"])
-    rules, warnings = launch_rules(profile, workspace)
+    rules_root: Path | None = rules_from or workspace
+    rules, warnings = launch_rules(profile, rules_root)
     model: str | None = model_override or profile["models"][tier]
     chosen_effort: str | None = effort or tier_effort(profile, tier)
     template: list[str] = read_only_template(profile, role) if rules.get("read_only") is True else role_template(profile, role)
@@ -815,7 +817,7 @@ def resolve_command(
         "effort": chosen_effort, "argv": argv, "stdin": stdin,
         "binary": resolve_binary(argv[0], probe_env(), search_paths_of(profile)),
         "env": dict(profile.get("env") or {}),
-        "clean_env": clean_env(profile, workspace=workspace, rules=rules),
+        "clean_env": clean_env(profile, workspace=rules_root, rules=rules),
         "notes": list(profile.get("notes") or []),
     }
     if rules:
