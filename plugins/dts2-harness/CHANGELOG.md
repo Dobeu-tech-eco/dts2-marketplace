@@ -19,6 +19,14 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.11.2]
+
+_Released 2026-12-12_
+
+### Added
+- `lanes.py spawn` picks each lane's agent from the project roster the way `/dt:run` picks builders, so a `/dt:dpp` batch mixes the configured providers. A lane may pin `agent: <name>`, `--resume` reuses the recorded agent, and `rotate_providers: false` under `dpp:` turns it off. Claude stays the fallback.
+- A non-Claude lane is built from `roster.resolve_command`, checked against the lane's owned files, committed by the head and left at `pr-open` with no son gates run, so the head's verifier signs off first. A usage limit parks the lane `provider-unavailable` and the respawn rotates past that agent.
+
 ## [5.11.1]
 
 _Released 2026-12-11_

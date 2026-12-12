@@ -211,7 +211,7 @@ Manifest-keyed commands:
 | `lease <manifest>` | `--lane` (required), `--epoch` | Take a lane lease (fails closed without `gh` unless `--no-prs`; leases expire and a heartbeat renews them). | `dpp` | changed |
 | `amend <manifest>` | `--lane` (required); `--set-files`, `--add-files`, `--remove-files`, `--depends-on`, `--provides`, `--consumes`, `--stubbed-on`, `--merge-after` (comma separated) | Change one lane of a running manifest, re-check, bump the epoch, rewrite `brief.md`. | `dpp` | new |
 | `son-command <manifest>` | `--lane --worktree` (required), `--wrap` | Print the son command line (on the `son_model` setting); `--wrap` adds the session id, stream-json and `son.json`. | `lanes.py spawn` (in-process) | |
-| `spawn <manifest>` | `--lane --worktree` (required), `--resume`, `--unsafe-no-sandbox` | Start a son under every cap (turns, spend, model-call limit, sandbox). | `dpp`, `autopilot`; spawn-dry-run hook | new |
+| `spawn <manifest>` | `--lane --worktree` (required), `--resume`, `--unsafe-no-sandbox` | Start a son under every cap (turns, spend, model-call limit, sandbox). The lane agent comes from the roster rotation; a non-Claude lane is built by that provider's builder command and ends at `pr-open` without son gates. | `dpp`, `autopilot`; spawn-dry-run hook | new |
 | `merge-order <manifest>` | none | Print merge order and who is next. | `dpp` | new |
 | `merge-plan <manifest>` | `--base` | Merge queue or serial rebase-test-merge plan; `git merge-tree --write-tree` probe of every lane; integration lane last. Merges nothing. | `run`, `dpp` | new |
 | `merge-go <manifest>` | `--lane --head` (required), `--base` | Write `merge-go.md` for a verified head and base commit (head only). | `dpp`, `autopilot` | new |

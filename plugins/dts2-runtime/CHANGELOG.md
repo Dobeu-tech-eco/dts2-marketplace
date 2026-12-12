@@ -7,6 +7,14 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [5.11.2]
+
+_Released 2026-12-12_
+
+### Added
+- `lanes.py spawn` picks each lane's agent from the project roster the way `/dt:run` picks builders, so a `/dt:dpp` batch mixes the configured providers. A lane may pin `agent: <name>`, `--resume` reuses the recorded agent, and `rotate_providers: false` under `dpp:` turns it off. Claude stays the fallback.
+- A non-Claude lane is built from `roster.resolve_command`, checked against the lane's owned files, committed by the head and left at `pr-open` with no son gates run, so the head's verifier signs off first. A usage limit parks the lane `provider-unavailable` and the respawn rotates past that agent.
+
 ## [5.11.1]
 
 _Released 2026-12-11_
