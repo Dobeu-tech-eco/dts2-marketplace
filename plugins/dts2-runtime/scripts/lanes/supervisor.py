@@ -35,7 +35,7 @@ from .planner import latest_send_back, read_setting, send_back_number, son_comma
 from .provider import AGENT_KEY, CLAUDE, pick_agent, record_pick
 from .records import append_ledger, flush_head_events, lane_lock, ledger_emitter, merge_json, read_json_object, record_head_event
 from .runrecord import read_run, update_run
-from .worker import changed_paths, commit_lane, launch_plan, scope_problem
+from .worker import changed_paths, commit_lane, head_commit, uncommit, launch_plan, scope_problem
 from .runstate import attempt_usages, budget_refusal, lane_alive, pid_alive, read_status_files, record_attempts, record_unreported, release_share, reserve_share, spend_state, start_clock
 
 
@@ -391,7 +391,8 @@ def block(runs_dir: Path, stamp: str, lane_id: str, reason: str, detail: str) ->
 
 
 def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, agent: str, cwd: Path, call: dict[str, Any],
-                   eligible: list[str], manifest: dict[str, Any], epoch: int) -> tuple[str | None, str, bool]:
+                   eligible: list[str], manifest: dict[str, Any], epoch: int,
+                   start_head: str | None = None) -> tuple[str | None, str, bool]:
     """(reason, detail, blocked) a finished non-Claude builder leaves the lane in. Reason None with blocked False is committed and
     at pr-open; blocked True is a scope refusal already written. A usage limit drops the agent for the run (the cooldown is
     recorded by `roster.classify_dispatch`) and the respawn rotates past it. `epoch` is the lease epoch the builder launched under:
@@ -406,18 +407,20 @@ def worker_outcome(runs_dir: Path, stamp: str, lane_id: str, worktree: Path, age
     reason: str | None = exit_reason(call, None)
     if reason is not None:
         return reason, detail, False
-    changed: list[str] | None = changed_paths(worktree)
+    changed: list[str] | None = changed_paths(worktree, start_head)  # commits the builder made count too
     if changed is None:
         return REASON_ERROR, f"{agent} finished but `git status` failed in {worktree}", False
     if not changed:
         return REASON_NO_STATUS, f"{agent} exited cleanly but changed no files", False
     current: int = lease_epoch(read_lease(runs_dir / stamp / lane_id / LEASE_NAME))
     if current != epoch:
+        uncommit(worktree, start_head)
         text = f"{agent} built under lease epoch {epoch} but the lane is now at epoch {current}; nothing was committed"
         block(runs_dir, stamp, lane_id, REASON_STALE, text)
         return REASON_STALE, text, True
     problem: str | None = scope_problem(find_lane(manifest, lane_id), changed)
     if problem is not None:
+        uncommit(worktree, start_head)
         text: str = f"{agent} changed files the lane does not own ({problem}); nothing was committed"
         block(runs_dir, stamp, lane_id, REASON_SCOPE, text)
         return REASON_SCOPE, text, True
@@ -454,6 +457,9 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
     if reap_old_group(lane_dir):
         emit({"event": "reaped", "detail": "stopped a process group left by the previous builder"})
     clear_exit(lane_dir)
+    start_head: str | None = head_commit(worktree)
+    if start_head is None:
+        return refuse_worker(runs_dir, stamp, lane_id, f"could not read the lane's HEAD in {worktree} before {agent} ran")
     merge_json(status_path, {"worker_tier": plan["tier"], "worker_effort": plan["effort"], "worker_model": plan["model"]})
     beat_at: list[float] = [0.0]
 
@@ -473,7 +479,8 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
         record_attempts(runs_dir, stamp, lane_id, [{"cost_usd": cost, "session_id": f"worker:{agent}:{time.time_ns()}"}])
         note_spend(cwd, agent, cost, f"{stamp}/{lane_id}")
     write_son_metadata(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time()), **dict.fromkeys(PID_KEYS)})
-    reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest, int(plan["epoch"]))
+    reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest, int(plan["epoch"]),
+                                           start_head)
     write_exit(lane_dir, call, None, reason)
     try:
         son_process_path(lane_dir).unlink(missing_ok=True)

@@ -107,13 +107,31 @@ def git(args: list[str], worktree: Path) -> subprocess.CompletedProcess[str]:
                           timeout=TIMEOUT_S, check=False)
 
 
-def changed_paths(worktree: Path) -> list[str] | None:
-    """Every path the worktree changed (tracked, staged and untracked, renames as both paths); None when git failed."""
+def head_commit(worktree: Path) -> str | None:
+    """The worktree's HEAD commit before a builder runs; None when git failed."""
     try:
-        done = git(["status", "--porcelain", "-z", "--untracked-files=all"], worktree)
+        done = git(["rev-parse", "HEAD"], worktree)
     except (OSError, subprocess.SubprocessError):
         return None
-    return ownership_audit.parse_status_z(done.stdout) if done.returncode == 0 else None
+    return done.stdout.strip() if done.returncode == 0 and done.stdout.strip() else None
+
+
+def changed_paths(worktree: Path, since: str | None = None) -> list[str] | None:
+    """Every path the worktree changed (tracked, staged and untracked, renames as both paths), plus every path a commit the
+    builder made after `since` touched, so committing first cannot hide a file from the ownership check; None when git failed."""
+    try:
+        done = git(["status", "--porcelain", "-z", "--untracked-files=all"], worktree)
+        if done.returncode != 0:
+            return None
+        paths: list[str] = ownership_audit.parse_status_z(done.stdout)
+        if since is None:
+            return paths
+        committed = git(["diff", "--name-only", "-z", "--no-renames", since, "HEAD"], worktree)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if committed.returncode != 0:
+        return None
+    return sorted({*paths, *(name for name in committed.stdout.split("\0") if name)})
 
 
 def scope_problem(lane: dict[str, Any], changed: list[str]) -> str | None:
@@ -122,12 +140,25 @@ def scope_problem(lane: dict[str, Any], changed: list[str]) -> str | None:
     return None if result["ok"] else "; ".join(str(v["detail"]) for v in result["violations"])
 
 
+def uncommit(worktree: Path, start_head: str | None) -> None:
+    """Move the lane branch back to where the builder started, keeping its changes in the worktree, so a refused build
+    leaves no commit on the lane branch."""
+    if start_head is None:
+        return
+    try:
+        git(["reset", "-q", "--soft", start_head], worktree)
+    except (OSError, subprocess.SubprocessError):
+        return
+
+
 def commit_lane(worktree: Path, lane_id: str) -> str | None:
     """Commit the worktree on the lane branch; None on success, else why git failed."""
     try:
         added = git(["add", "-A"], worktree)
         if added.returncode != 0:
             return f"git add -A exited {added.returncode}: {added.stderr.strip()[-300:]}"
+        if git(["diff", "--cached", "--quiet"], worktree).returncode == 0:
+            return None  # the builder committed its own work and left nothing staged
         done = git(["-c", NO_HOOKS, "commit", "--no-verify", "-m", f"dts2({lane_id}): lane build"], worktree)
     except (OSError, subprocess.SubprocessError) as exc:
         return f"git could not run: {exc}"

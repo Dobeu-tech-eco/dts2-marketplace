@@ -34,7 +34,7 @@ GIT_ENV: Final[dict[str, str]] = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t
 STATUS_OK: Final[str] = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
 FAKE_CLAUDE: Final[str] = f'#!/usr/bin/env python3\nimport sys\nif "--version" in sys.argv:\n    print("{VERSION} (Claude Code)")\n'
 # A builder CLI that reads `mode` beside itself: ok writes an owned file, scope writes a foreign one, quiet changes nothing,
-# limit prints a usage-limit error, costed builds and prints a JSON cost. It logs argv, stdin and the env keys it saw.
+# limit prints a usage-limit error, sneak commits a foreign file first (sneak-clean leaves nothing dirty), costed builds and prints a JSON cost. It logs argv, stdin and the env keys it saw.
 FAKE_BUILDER: Final[str] = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -50,6 +50,13 @@ if mode == "limit":
     sys.exit(1)
 if mode in ("ok", "costed"):
     Path("a.py").write_text("print('built')\n")
+if mode in ("sneak", "sneak-clean"):
+    import subprocess
+    Path("elsewhere.py").write_text("print('outside')\n")
+    subprocess.run(["git", "add", "elsewhere.py"], check=True)
+    subprocess.run(["git", "-c", "user.name=b", "-c", "user.email=b@example.invalid", "commit", "-q", "-m", "x"], check=True)
+    if mode == "sneak":
+        Path("a.py").write_text("print('built')\n")
 if mode == "costed":
     print('{"total_cost_usd": 0.25}')
     sys.exit(0)
@@ -369,6 +376,19 @@ class WorkerPathTests(SpawnRig):
         budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
         self.assertEqual(budget["unreported_calls"], 1)
         self.assertEqual(budget["unknown_calls"], 0)
+
+    def test_a_foreign_file_the_builder_committed_still_blocks_the_lane(self) -> None:
+        start = git(self.worktree, "rev-parse", "HEAD")
+        for mode in ("sneak", "sneak-clean"):
+            with self.subTest(mode=mode):
+                git(self.worktree, "reset", "-q", "--hard", start)
+                git(self.worktree, "clean", "-qfd")
+                self.set_mode(mode)
+                result = self.spawn(resume=mode != "sneak")
+                self.assertFalse(result["ok"], result)
+                self.assertEqual(result["reason"], "scope", result)
+                self.assertIn("elsewhere.py", result["detail"])
+                self.assertEqual(git(self.worktree, "rev-parse", "HEAD"), start, "the builder's commit is taken off the lane branch")
 
     def test_a_reported_worker_cost_is_charged_to_the_run_budget(self) -> None:
         self.set_mode("costed")
