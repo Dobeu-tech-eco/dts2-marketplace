@@ -49,7 +49,7 @@ def result_of(agent: str, source: str, skipped: list[dict[str, str]], eligible: 
 def lane_agents(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, str]]:
     """(eligible agents in roster order, skipped as {name, reason}, budget by agent). Eligible: the roster enables the agent for
     the build task class, it holds the builder role, it runs live (a handoff or IDE agent cannot be launched), it needs no API
-    key (a lane never puts a key in an argv) and the probe finds it usable (installed, logged in, not cooling, not exhausted)."""
+    key (a lane never puts a key in an argv), it edits files (a proposal-only builder returns text the lane cannot apply) and the probe finds it usable (installed, logged in, not cooling, not exhausted)."""
     config: Path = cwd / state_io.CONFIG_REL
     entries: list[dict[str, Any]] = roster.read_roster(config)
     profiles: dict[str, dict[str, Any]] = roster.load_profiles(cwd)
@@ -70,6 +70,8 @@ def lane_agents(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, s
             reason = "handoff agent: the supervisor cannot launch it"
         elif profile.get("keyRequired") is True:
             reason = "API-key agent: a lane never launches a keyed provider"
+        elif profile.get("builderOutput") == "proposal":
+            reason = "proposal-only builder: a lane needs a builder that edits files"
         elif name not in probed["usable"]:
             reason = why_dropped.get(name, "not usable")
         if reason is None:

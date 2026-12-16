@@ -495,5 +495,21 @@ class UncontainedAgentTests(Rig):
         self.assertTrue(plan["argv"])
 
 
+class ProposalOnlyBuilderTests(Rig):
+    """A builder whose profile returns a proposal as text (builderOutput: proposal) cannot finish a lane, so it never rotates in."""
+
+    ROSTER: str = "roster:\n  - name: claude\n  - name: gemini\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.install("agy")
+
+    def test_a_proposal_only_builder_is_skipped_even_when_pinned(self) -> None:
+        picked = self.pick(self.manifest("a", "b", b="gemini"), "b")
+        self.assertEqual((picked["agent"], picked["eligible"]), ("claude", ["claude"]))
+        reasons = {s["name"]: s["reason"] for s in picked["skipped"]}
+        self.assertIn("proposal-only", reasons["gemini"])
+
+
 if __name__ == "__main__":
     unittest.main()
