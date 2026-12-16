@@ -466,9 +466,11 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
     call: dict[str, Any] = invoke(plan["argv"], worktree, left_s, f"son:{lane_id}", emit, root=cwd, env=plan["env"],
                                   stdin_text=plan["stdin_text"], on_line=beat,
                                   on_start=lambda pid: start_record(status_path, lane_dir, pid))
-    record_unreported(runs_dir, stamp, lane_id)  # a non-Claude CLI prints no cost: one round, one unreported call
     cost: float | None = roster.cost_of(call["stdout"])
-    if cost is not None:
+    if cost is None:
+        record_unreported(runs_dir, stamp, lane_id)  # a CLI that prints no cost: one round, one unreported call
+    else:  # a printed cost counts against max_usd; each worker call is its own session, never a cumulative one
+        record_attempts(runs_dir, stamp, lane_id, [{"cost_usd": cost, "session_id": f"worker:{agent}:{time.time_ns()}"}])
         note_spend(cwd, agent, cost, f"{stamp}/{lane_id}")
     write_son_metadata(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time()), **dict.fromkeys(PID_KEYS)})
     reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest, int(plan["epoch"]))

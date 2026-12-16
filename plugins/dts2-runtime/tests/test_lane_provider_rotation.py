@@ -34,7 +34,7 @@ GIT_ENV: Final[dict[str, str]] = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t
 STATUS_OK: Final[str] = "#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n"
 FAKE_CLAUDE: Final[str] = f'#!/usr/bin/env python3\nimport sys\nif "--version" in sys.argv:\n    print("{VERSION} (Claude Code)")\n'
 # A builder CLI that reads `mode` beside itself: ok writes an owned file, scope writes a foreign one, quiet changes nothing,
-# limit prints a usage-limit error. It logs argv, stdin and the env keys it saw.
+# limit prints a usage-limit error, costed builds and prints a JSON cost. It logs argv, stdin and the env keys it saw.
 FAKE_BUILDER: Final[str] = r'''#!/usr/bin/env python3
 import json, os, sys
 from pathlib import Path
@@ -48,8 +48,11 @@ with open(here / "calls.jsonl", "a") as log:
 if mode == "limit":
     sys.stderr.write("API error 429\nYou have hit your usage limit. Try again later.\n")
     sys.exit(1)
-if mode == "ok":
+if mode in ("ok", "costed"):
     Path("a.py").write_text("print('built')\n")
+if mode == "costed":
+    print('{"total_cost_usd": 0.25}')
+    sys.exit(0)
 if mode == "scope":
     Path("a.py").write_text("print('built')\n")
     Path("elsewhere.py").write_text("print('outside')\n")
@@ -366,6 +369,24 @@ class WorkerPathTests(SpawnRig):
         budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
         self.assertEqual(budget["unreported_calls"], 1)
         self.assertEqual(budget["unknown_calls"], 0)
+
+    def test_a_reported_worker_cost_is_charged_to_the_run_budget(self) -> None:
+        self.set_mode("costed")
+        result = self.spawn()
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["charged_usd"], 0.25)
+        budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(budget["spent_usd"], 0.25, "a known cost counts against max_usd")
+        self.assertEqual(budget.get("unreported_calls", 0), 0, "a call that reported its cost is not unreported")
+        self.assertEqual(budget["unknown_calls"], 0)
+        self.assertEqual(budget["lanes"]["a"]["rounds"], 1)
+
+    def test_two_reported_worker_calls_on_one_lane_both_count(self) -> None:
+        self.set_mode("costed")
+        self.spawn()
+        self.spawn(resume=True)
+        budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(budget["spent_usd"], 0.5, "each worker call is its own session, never a cumulative one")
 
     def test_a_change_outside_the_owned_files_blocks_the_lane_uncommitted(self) -> None:
         self.set_mode("scope")
