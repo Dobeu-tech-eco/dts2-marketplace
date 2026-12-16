@@ -4,7 +4,6 @@
   "form": "cli",
   "rulesFile": "AGENTS.md",
   "invocation": "live",
-  "laneContained": true,
   "command": [
     "grok",
     "-p"
