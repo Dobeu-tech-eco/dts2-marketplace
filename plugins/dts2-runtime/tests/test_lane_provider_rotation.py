@@ -401,6 +401,18 @@ class WorkerPathTests(SpawnRig):
         self.assertEqual(budget["unknown_calls"], 0)
         self.assertEqual(budget["lanes"]["a"]["rounds"], 1)
 
+    def test_a_retried_worker_attempt_keeps_its_reported_cost(self) -> None:
+        (self.worktree / "a.py").write_text("print('built')\n", encoding="utf-8")
+        first, last = '{"total_cost_usd": 2.0}', '{"total_cost_usd": 0.25}'
+        fake = {"code": 0, "stdout": last, "stderr": "", "timed_out": False, "retries": 1, "attempts": 2, "halted_overload": False,
+                "results": [{"code": 1, "stdout": first, "stderr": "overloaded"}, {"code": 0, "stdout": last, "stderr": ""}]}
+        with mock.patch.object(supervisor, "invoke", return_value=fake):
+            result = self.spawn()
+        self.assertEqual(result["charged_usd"], 2.25, result)
+        budget = json.loads((self.runs / STAMP / "budget.json").read_text(encoding="utf-8"))
+        self.assertEqual(budget["spent_usd"], 2.25, "the failed attempt's spend still counts against max_usd")
+        self.assertEqual(budget["lanes"]["a"]["rounds"], 1, "one worker call is one round")
+
     def test_two_reported_worker_calls_on_one_lane_both_count(self) -> None:
         self.set_mode("costed")
         self.spawn()

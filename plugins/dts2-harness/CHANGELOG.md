@@ -31,7 +31,7 @@ _Released 2026-12-12_
 - A non-Claude lane build that finishes after `lanes.py amend` replaced the lane lease is no longer committed or reported `pr-open` under the new epoch: the lane blocks `stale-epoch` with the obsolete changes left uncommitted in the worktree.
 - A son can write its lane's `status.json`, so `--resume` no longer trusts the `agent` field there: the head records each pick in `lane-agents.json` beside the lane directories, outside every son's write scope, and a resume reuses an agent only when status.json agrees with that record (otherwise `resume-agent-untrusted` is logged and rotation or the pin decides). status.json `agent` is display only.
 - A builder whose profile sets `builderOutput: "proposal"` (gemini, which returns a proposed change as text) is never a lane agent, even when pinned, because a lane needs a builder that edits files.
-- A non-Claude lane worker that prints its cost (`total_cost_usd`) is charged to the run budget, so `max_usd` stops the run; only a worker that prints no cost counts as an unreported call.
+- A non-Claude lane worker that prints its cost (`total_cost_usd`) is charged to the run budget, so `max_usd` stops the run; only a worker that prints no cost counts as an unreported call. A retried attempt keeps its printed cost too.
 - The ownership check on a non-Claude lane also covers commits the builder made itself, and a refused build is taken off the lane branch, so committing first cannot hide a file the lane does not own.
 
 ## [5.11.1]

@@ -472,11 +472,8 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
     call: dict[str, Any] = invoke(plan["argv"], worktree, left_s, f"son:{lane_id}", emit, root=cwd, env=plan["env"],
                                   stdin_text=plan["stdin_text"], on_line=beat,
                                   on_start=lambda pid: start_record(status_path, lane_dir, pid))
-    cost: float | None = roster.cost_of(call["stdout"])
-    if cost is None:
-        record_unreported(runs_dir, stamp, lane_id)  # a CLI that prints no cost: one round, one unreported call
-    else:  # a printed cost counts against max_usd; each worker call is its own session, never a cumulative one
-        record_attempts(runs_dir, stamp, lane_id, [{"cost_usd": cost, "session_id": f"worker:{agent}:{time.time_ns()}"}])
+    cost: float | None = worker_cost(runs_dir, stamp, lane_id, agent, call)
+    if cost is not None:
         note_spend(cwd, agent, cost, f"{stamp}/{lane_id}")
     write_son_metadata(status_path, {"lane": lane_id, "worktree": str(worktree), "heartbeat": int(time.time()), **dict.fromkeys(PID_KEYS)})
     reason, detail, blocked = worker_outcome(runs_dir, stamp, lane_id, worktree, agent, cwd, call, list(pick["eligible"]), manifest, int(plan["epoch"]),
@@ -495,6 +492,21 @@ def start_worker(manifest: dict[str, Any], lane_id: str, worktree: Path, runs_di
     return {"ok": reason is None, "lane": lane_id, "reason": reason, "exit": call["code"], "agent": agent, "session_id": None,
             "cost_usd": cost, "charged_usd": cost, "cost_known": cost is not None, "fallback_model": None,
             "retries": call["retries"], "detail": detail}
+
+
+def worker_cost(runs_dir: Path, stamp: str, lane_id: str, agent: str, call: dict[str, Any]) -> float | None:
+    """Charge every cost a non-Claude builder printed, across all its attempts (a retried overload keeps the earlier
+    attempt's spend), to the run budget; each attempt is its own session, never a cumulative one. With no printed cost the
+    call is one unreported round. Returns the total charged, or None when nothing printed a cost."""
+    entries: list[dict[str, Any]] = call.get("results") or [{"stdout": call.get("stdout", "")}]
+    costs: list[float] = [c for c in (roster.cost_of(str(e.get("stdout", ""))) for e in entries) if c is not None]
+    if not costs:
+        record_unreported(runs_dir, stamp, lane_id)
+        return None
+    tag: int = time.time_ns()
+    charged, _known = record_attempts(runs_dir, stamp, lane_id,
+                                      [{"cost_usd": c, "session_id": f"worker:{agent}:{tag}:{n}"} for n, c in enumerate(costs)])
+    return charged
 
 
 def refuse_worker(runs_dir: Path, stamp: str, lane_id: str, detail: str) -> dict[str, Any]:
