@@ -24,7 +24,7 @@ from lanes import supervisor  # noqa: E402
 from lanes.common import STATUS_NAME  # noqa: E402
 from lanes import worker  # noqa: E402
 import delegate  # noqa: E402
-from lanes.provider import pick_agent, record_pick  # noqa: E402
+from lanes.provider import HEAD_AGENTS_NAME, pick_agent, record_pick  # noqa: E402
 from lanes.runrecord import update_run  # noqa: E402
 
 STAMP: Final[str] = "20261201-7"
@@ -190,9 +190,36 @@ class PickTests(Rig):
         self.assertEqual([self.pick(manifest, lane)["agent"] for lane in "abc"], ["claude"] * 3)
 
     def write_status(self, lane: str, **fields: Any) -> None:
+        """A lane's status.json (a son can write it), with the head's own record of the agent unless `head` is False."""
         path = self.runs / STAMP / lane / STATUS_NAME
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({"lane": lane, **fields}), encoding="utf-8")
+        if fields.get("agent") and fields.pop("head", True):
+            self.write_head(lane, fields["agent"])
+
+    def write_head(self, lane: str, agent: str) -> None:
+        head = self.runs / STAMP / HEAD_AGENTS_NAME
+        known = json.loads(head.read_text(encoding="utf-8")) if head.is_file() else {}
+        head.write_text(json.dumps({**known, lane: agent}), encoding="utf-8")
+
+    def test_a_son_rewriting_status_agent_does_not_change_the_resumed_agent(self) -> None:
+        self.write_status("a", agent="claude")  # the head picked Claude; the son then edits status.json to name a builder
+        self.write_status("a", agent="grok", head=False)
+        picked = self.pick(self.manifest("a", "b"), "a", resume=True)
+        self.assertNotEqual((picked["agent"], picked["source"]), ("grok", "resumed"))
+        self.assertTrue(any(s["name"] == "grok" and "resume-agent-untrusted" in s["reason"] for s in picked["skipped"]), picked["skipped"])
+
+    def test_resume_without_the_head_record_ignores_status_agent(self) -> None:
+        self.write_status("a", agent="grok", head=False)
+        picked = self.pick(self.manifest("a", "b"), "a", resume=True)
+        self.assertNotEqual(picked["source"], "resumed")
+        self.assertTrue(any("resume-agent-untrusted" in s["reason"] for s in picked["skipped"]))
+
+    def test_record_pick_writes_the_head_record(self) -> None:
+        record_pick(self.runs, STAMP, "a", self.pick(self.manifest("a", "b"), "a"))
+        record_pick(self.runs, STAMP, "b", self.pick(self.manifest("a", "b"), "b"))
+        head = json.loads((self.runs / STAMP / HEAD_AGENTS_NAME).read_text(encoding="utf-8"))
+        self.assertEqual((head["a"], head["b"]), ("claude", "codex"))
 
     def test_resume_reuses_the_recorded_agent(self) -> None:
         self.write_status("a", agent="grok")
@@ -414,6 +441,24 @@ class WorkerPathTests(SpawnRig):
         self.assertIn("max_tier", worker.tier_denial(self.manifest_data, "a", "codex", "", self.repo) or "")
         with self.assertRaises(delegate.DelegationError):
             worker.launch_plan(self.manifest_data, "a", "codex", "", self.worktree, self.repo, self.runs.resolve(), None)
+
+    def test_a_son_tampering_with_status_agent_does_not_route_a_claude_lane_to_a_builder(self) -> None:
+        self.manifest_data = self.manifest("b", "a")  # lane a is second: rotation gives claude
+        self.config("roster:\n  - name: codex\n  - name: claude\n")
+        out = json.dumps({"type": "result", "subtype": "success", "is_error": False, "session_id": "s1", "total_cost_usd": 0.1})
+        fake = {"code": 0, "stdout": out, "stderr": "", "timed_out": False, "retries": 0, "attempts": 1, "halted_overload": False,
+                "results": [{"code": 0, "stdout": out, "stderr": ""}]}
+        with mock.patch.object(supervisor, "invoke", return_value=fake):
+            self.spawn()
+        head = json.loads((self.runs / STAMP / HEAD_AGENTS_NAME).read_text(encoding="utf-8"))
+        self.assertEqual(head["a"], "claude")
+        status = {**self.status(), "agent": "codex"}  # what a sandboxed son can do: its lane dir is writable
+        (self.lane_dir / STATUS_NAME).write_text(json.dumps(status), encoding="utf-8")
+        with mock.patch.object(supervisor, "start_worker") as worker_start, mock.patch.object(supervisor, "invoke", return_value=fake):
+            self.spawn(resume=True)
+        worker_start.assert_not_called()
+        self.assertEqual(self.status()["agent"], "claude")
+        self.assertEqual(json.loads((self.runs / STAMP / HEAD_AGENTS_NAME).read_text(encoding="utf-8"))["a"], "claude")
 
     def test_resume_relaunches_the_recorded_agent_with_the_send_back(self) -> None:
         self.set_mode("quiet")

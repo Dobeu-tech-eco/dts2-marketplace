@@ -30,6 +30,8 @@ SOURCE_FALLBACK: Final[str] = "fallback"
 BUILDER: Final[str] = "builder"
 BUILD_CLASS: Final[str] = "build"
 PICK_EVENT: Final[str] = "agent-pick"
+HEAD_AGENTS_NAME: Final[str] = "lane-agents.json"  # <stamp>/: lane id -> the head's pick; outside every son's write scope (a son may write only its own lane dir)
+REASON_UNTRUSTED: Final[str] = "resume-agent-untrusted"
 READ_ERRORS: Final[tuple[type[Exception], ...]] = (OSError, ValueError, KeyError, TypeError, roster.RosterError, delegate.DelegationError,
                                                    subprocess.SubprocessError)
 
@@ -78,6 +80,12 @@ def lane_agents(cwd: Path) -> tuple[list[str], list[dict[str, str]], dict[str, s
     return eligible, skipped, budgets
 
 
+def head_agent(runs_dir: Path, stamp: str, lane_id: str) -> str | None:
+    """The agent the head recorded for the lane. It sits beside the lane dirs, not in one, so a son's write scope never covers it."""
+    value: Any = read_json_object(runs_dir / stamp / HEAD_AGENTS_NAME).get(lane_id)
+    return value if isinstance(value, str) and value else None
+
+
 def lane_index(manifest: dict[str, Any], lane_id: str) -> int:
     ids: list[str] = [str(lane.get("id")) for lane in manifest.get("lanes", [])]
     return ids.index(lane_id) if lane_id in ids else 0
@@ -102,7 +110,7 @@ def drop_tier_denied(manifest: dict[str, Any], lane_id: str, cwd: Path, eligible
 
 def pick_agent(manifest: dict[str, Any], lane_id: str, cwd: Path, runs_dir: Path, resume: bool = False) -> dict[str, Any]:
     """The agent that builds `lane_id`: {agent, source, skipped, eligible, budgets}. Order of preference: the lane's own
-    `agent:` pin, on a resume the agent recorded in status.json, then rotation (the lane's index in the manifest modulo the
+    `agent:` pin, on a resume the agent the head recorded (status.json is only trusted when it agrees: a son can write it), then rotation (the lane's index in the manifest modulo the
     number of eligible agents starts the order, `failover.rotation` gives the rest). Claude when nothing else is eligible."""
     if not rotation_enabled(cwd):
         return result_of(CLAUDE, SOURCE_FALLBACK, [], [])
@@ -122,11 +130,16 @@ def pick_agent(manifest: dict[str, Any], lane_id: str, cwd: Path, runs_dir: Path
         if pin in eligible:
             return result_of(pin, SOURCE_PINNED, skipped, eligible, budgets)
         skipped = [*skipped, {"name": pin, "reason": f"pinned by the lane but {reason_for(pin, skipped)}"}]
-    recorded: Any = read_json_object(runs_dir / str(manifest["stamp"]) / lane_id / STATUS_NAME).get(AGENT_KEY) if resume else None
-    if isinstance(recorded, str) and recorded:
-        if recorded in eligible:
-            return result_of(recorded, SOURCE_RESUMED, skipped, eligible, budgets)
-        skipped = [*skipped, {"name": recorded, "reason": f"recorded for the resume but {reason_for(recorded, skipped)}"}]
+    if resume:
+        stamp: str = str(manifest["stamp"])
+        recorded: Any = read_json_object(runs_dir / stamp / lane_id / STATUS_NAME).get(AGENT_KEY)
+        if isinstance(recorded, str) and recorded:
+            if head_agent(runs_dir, stamp, lane_id) != recorded:
+                skipped = [*skipped, {"name": recorded, "reason": f"{REASON_UNTRUSTED}: status.json names it but the head's record does not"}]
+            elif recorded in eligible:
+                return result_of(recorded, SOURCE_RESUMED, skipped, eligible, budgets)
+            else:
+                skipped = [*skipped, {"name": recorded, "reason": f"recorded for the resume but {reason_for(recorded, skipped)}"}]
     start: str = eligible[lane_index(manifest, lane_id) % len(eligible)]
     order: list[str] = [start, *failover.rotation(eligible, start)]
     return result_of(order[0], SOURCE_ROTATION, skipped, eligible, budgets)
@@ -138,14 +151,19 @@ def quiet(pick: dict[str, Any]) -> bool:
 
 
 def record_pick(runs_dir: Path, stamp: str, lane_id: str, pick: dict[str, Any]) -> None:
-    """Write the pick into the lane's status.json and the run ledger (`agent-pick`). A quiet pick writes the status only when
-    it replaces a different recorded agent (a stale non-Claude run), and never writes the ledger."""
+    """Write the pick into the head's record (`lane-agents.json`, what a resume trusts), the lane's status.json (display only)
+    and the run ledger (`agent-pick`). A quiet pick writes the status only when it replaces a different recorded agent (a
+    stale non-Claude run), touches the head's record only when it holds a different agent, and never writes the ledger."""
     status_path: Path = runs_dir / stamp / lane_id / STATUS_NAME
+    head_path: Path = runs_dir / stamp / HEAD_AGENTS_NAME
     if quiet(pick):
         recorded: Any = read_json_object(status_path).get(AGENT_KEY)
         if isinstance(recorded, str) and recorded and recorded != pick["agent"]:
             merge_json(status_path, {AGENT_KEY: pick["agent"], SOURCE_KEY: pick["source"]})
+        if head_agent(runs_dir, stamp, lane_id) not in (None, pick["agent"]):
+            merge_json(head_path, {lane_id: pick["agent"]})
         return
+    merge_json(head_path, {lane_id: pick["agent"]})
     merge_json(status_path, {AGENT_KEY: pick["agent"], SOURCE_KEY: pick["source"]})
     append_ledger(runs_dir, stamp, {"lane": lane_id, "event": PICK_EVENT, "agent": pick["agent"], "source": pick["source"],
                                     "skipped": pick["skipped"]})

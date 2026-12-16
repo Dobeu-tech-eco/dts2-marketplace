@@ -29,6 +29,7 @@ _Released 2026-12-12_
 - Lane builds read their rules and auth from the head checkout, so an untracked config still applies in a lane worktree; an agent whose `max_tier` is below the lane's tier is skipped or refused; lane commits no longer name the agent; a Claude fallback replaces a stale agent in status.json.
 - A non-Claude lane runs the provider's own builder command with its own flags and no harness OS sandbox; every eligible configured builder can take a lane.
 - A non-Claude lane build that finishes after `lanes.py amend` replaced the lane lease is no longer committed or reported `pr-open` under the new epoch: the lane blocks `stale-epoch` with the obsolete changes left uncommitted in the worktree.
+- A son can write its lane's `status.json`, so `--resume` no longer trusts the `agent` field there: the head records each pick in `lane-agents.json` beside the lane directories, outside every son's write scope, and a resume reuses an agent only when status.json agrees with that record (otherwise `resume-agent-untrusted` is logged and rotation or the pin decides). status.json `agent` is display only.
 
 ## [5.11.1]
 
