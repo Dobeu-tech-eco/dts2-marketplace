@@ -19,6 +19,21 @@ _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
+## [5.11.2]
+
+_Released 2026-12-12_
+
+### Added
+- `lanes.py spawn` picks each lane's agent from the project roster the way `/dt:run` picks builders, so a `/dt:dpp` batch mixes the configured providers. A lane may pin `agent: <name>`, `--resume` reuses the recorded agent, and `rotate_providers: false` under `dpp:` turns it off. Claude stays the fallback.
+- A non-Claude lane is built from `roster.resolve_command`, checked against the lane's owned files, committed by the head and left at `pr-open` with no son gates run, so the head's verifier signs off first. A usage limit parks the lane `provider-unavailable` and the respawn rotates past that agent.
+- Lane builds read their rules and auth from the head checkout, so an untracked config still applies in a lane worktree; an agent whose `max_tier` is below the lane's tier is skipped or refused; lane commits no longer name the agent; a Claude fallback replaces a stale agent in status.json.
+- A non-Claude lane runs the provider's own builder command with its own flags and no harness OS sandbox; every eligible configured builder can take a lane.
+- A non-Claude lane build that finishes after `lanes.py amend` replaced the lane lease is no longer committed or reported `pr-open` under the new epoch: the lane blocks `stale-epoch` with the obsolete changes left uncommitted in the worktree.
+- A son can write its lane's `status.json`, so `--resume` no longer trusts the `agent` field there: the head records each pick in `lane-agents.json` beside the lane directories, outside every son's write scope, and a resume reuses an agent only when status.json agrees with that record (otherwise `resume-agent-untrusted` is logged and rotation or the pin decides). status.json `agent` is display only.
+- A builder whose profile sets `builderOutput: "proposal"` (gemini, which returns a proposed change as text) is never a lane agent, even when pinned, because a lane needs a builder that edits files.
+- A non-Claude lane worker that prints its cost (`total_cost_usd`) is charged to the run budget, so `max_usd` stops the run; only a worker that prints no cost counts as an unreported call. A retried attempt keeps its printed cost too.
+- The ownership check on a non-Claude lane also covers commits the builder made itself, and a refused build is taken off the lane branch, so committing first cannot hide a file the lane does not own.
+
 ## [5.11.1]
 
 _Released 2026-12-11_

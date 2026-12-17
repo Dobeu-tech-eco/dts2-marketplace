@@ -43,3 +43,4 @@ Use this page when a skill, a plan or a review uses a word you do not recognise.
 | merge danger | The pull request line that names the door type and the blast radius: who or what breaks if the change is wrong. | risk level, severity |
 | instruction edition | The generated copy of the plugin in `plugins/dts2-harness/`, written by `directory_edition.py`. | lite version, docs build |
 | Cursor surface | The generated Cursor files in `.cursor/`, `.cursor-plugin/` and `plugins/dt-cursor/`, written by `cursor_surface.py`. | Cursor port, Cursor build |
+| lane agent | The roster provider that builds one lane, picked by `lanes.py spawn` (a pin, the recorded agent on resume, or roster rotation; Claude is the fallback). | lane provider, lane model |

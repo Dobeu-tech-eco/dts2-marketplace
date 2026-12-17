@@ -84,5 +84,6 @@
     "standard": 2,
     "economy": 1
   },
-  "readOnlyRoles": ["reviewer"]
+  "readOnlyRoles": ["reviewer"],
+  "builderOutput": "proposal"
 }
