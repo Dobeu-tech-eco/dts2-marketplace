@@ -7,6 +7,18 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [6.1.0]
+
+_Released 2026-12-18_
+
+### Changed
+- The full harness and the instruction edition now share one version number. The edition's manifest takes its version from the full harness, and its changelog keeps the 6.0.1 and 6.0.0 entries in version order.
+- The marketplace lists only `dt` and points at the full harness (`plugins/dts2-runtime`).
+- The jump from 5.11.2 to 6.1.0 has no breaking change. It only moves the full harness above the edition's old 6.0.x numbers.
+
+### Added
+- `tests/test_marketplace_listing.py` fails when a second plugin is listed, when the listing version is stale, or when any plugin folder carries a higher version than the listing.
+
 ## [5.11.2]
 
 _Released 2026-12-12_
