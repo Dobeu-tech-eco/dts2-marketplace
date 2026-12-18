@@ -25,6 +25,8 @@ A Claude Code plugin marketplace that carries one plugin: `dt`, the harness. It 
 | `README.md`, `AGENTS.md`, `GLOSSARY.md`, `CHANGELOG.md`, `PRIVACY.md`, `LEGAL.md`, `skills-bundled/` | Marketplace-level pages. | Yes |
 | `.harness/ask-expert/` | Committed review memos about public repositories. | Yes, with the privacy rules below |
 
+The marketplace lists only `dt`, always sourced from `plugins/dts2-runtime`, and all plugin folders carry the same version (enforced by `plugins/dts2-runtime/tests/test_marketplace_listing.py`).
+
 How a change travels from the source to public `main`:
 
 ```mermaid

@@ -17,8 +17,11 @@ class DirectoryEditionTests(unittest.TestCase):
     def test_listing_release_notes_keep_version_order(self) -> None:
         changelog = (LISTING / "CHANGELOG.md").read_text(encoding="utf-8")
         versions = re.findall(r"^## \[(\d+\.\d+\.\d+)\]$", changelog, re.MULTILINE)
-        self.assertEqual(versions[0], "6.0.1")
-        self.assertIn("5.2.0", versions)
+        runtime = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(versions[0], runtime["version"])
+        for kept in ("6.0.1", "6.0.0", "5.2.0"):
+            self.assertIn(kept, versions)
+        self.assertEqual(len(versions), len(set(versions)))
         self.assertEqual(versions, sorted(versions, key=lambda value: tuple(map(int, value.split("."))), reverse=True))
 
     def test_listing_has_no_hooks_or_scripts(self) -> None:
@@ -27,12 +30,11 @@ class DirectoryEditionTests(unittest.TestCase):
         self.assertTrue((PLUGIN_ROOT / "hooks" / "hooks.json").is_file())
         self.assertTrue((PLUGIN_ROOT / "scripts" / "directory_edition.py").is_file())
 
-    def test_listing_version_is_independent_of_the_runtime(self) -> None:
+    def test_listing_version_equals_the_runtime(self) -> None:
         listing = json.loads((LISTING / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
         runtime = json.loads((PLUGIN_ROOT / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
-        self.assertEqual(listing["version"], "6.0.1")
+        self.assertEqual(listing["version"], runtime["version"])
         self.assertEqual(listing["name"], "dt")
-        self.assertNotEqual(listing["version"], runtime["version"])
         self.assertNotIn("hooks", listing)
 
     def test_knowledge_credential_is_only_bound_to_the_remote_mcp_header(self) -> None:

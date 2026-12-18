@@ -10,6 +10,7 @@ Usage: directory_edition.py [--check]
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Final
@@ -17,7 +18,10 @@ from typing import Final
 RUNTIME: Final[Path] = Path(__file__).resolve().parent.parent
 REPO: Final[Path] = RUNTIME.parent.parent
 DEST: Final[Path] = REPO / "plugins" / "dts2-harness"
-DIRECTORY_VERSION: Final[str] = "6.0.1"
+MANIFEST: Final[Path] = RUNTIME / ".claude-plugin" / "plugin.json"
+HEADING: Final[re.Pattern[str]] = re.compile(r"^## \[(\d+(?:\.\d+)*)\]", re.MULTILINE)
+HISTORY_FLOOR: Final[tuple[int, ...]] = (6, 0, 0)
+HISTORY_MARKER: Final[str] = "## [6.0.1]"
 SKIP_DIRS: Final[frozenset[str]] = frozenset({
     "scripts", "hooks", "tests", "evals", "sdk", "__pycache__", ".pytest_cache", ".ruff_cache", ".hypothesis", ".git",
 })
@@ -123,6 +127,32 @@ _Released 2026-11-07_
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
 
 """
+
+
+def runtime_version() -> str:
+    return str(json.loads(MANIFEST.read_text(encoding="utf-8"))["version"])
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _history_offset(text: str) -> int:
+    """Offset of the first release heading below the historical entries, or the end of the text."""
+    for match in HEADING.finditer(text):
+        if _version_key(match.group(1)) < HISTORY_FLOOR:
+            return match.start()
+    return len(text) if text.endswith("\n") else len(text) + 1
+
+
+def _insert_history(text: str) -> str:
+    if HISTORY_MARKER in text:
+        return text
+    if not HEADING.search(text):
+        raise SystemExit("CHANGELOG has no release heading")
+    offset = _history_offset(text)
+    head = text[:offset] if text[:offset].endswith("\n") else text[:offset] + "\n"
+    return head + CHANGELOG_ENTRY + text[offset:]
 
 
 def _rel(path: Path) -> str:
@@ -257,11 +287,8 @@ def _rewrite_markdown(rel: str, text: str) -> str:
         if REQUIREMENTS_FROM not in text:
             raise SystemExit("README requirements block changed; update directory_edition.py")
         text = text.replace(REQUIREMENTS_FROM, REQUIREMENTS_TO, 1)
-    if rel == "CHANGELOG.md" and "## [6.0.1]" not in text:
-        first_release = text.find("\n## [")
-        if first_release < 0:
-            raise SystemExit("CHANGELOG has no release heading")
-        text = text[:first_release + 1] + CHANGELOG_ENTRY + text[first_release + 1:]
+    if rel == "CHANGELOG.md":
+        text = _insert_history(text)
     for old, new in REPLACEMENTS:
         text = text.replace(old, new)
     return text
@@ -269,7 +296,6 @@ def _rewrite_markdown(rel: str, text: str) -> str:
 
 def _rewrite_manifest(text: str) -> str:
     data = json.loads(text)
-    data["version"] = DIRECTORY_VERSION
     data["displayName"] = "DT"
     data.pop("icon", None)
     data["privacyPolicyUrl"] = "https://dobeu.net/privacy"
@@ -338,7 +364,7 @@ def policy(tree: dict[str, bytes]) -> list[str]:
     if "hooks/hooks.json" in tree or any(rel.split("/")[0] == "hooks" for rel in tree):
         found.append("hooks shipped")
     manifest = json.loads(tree[".claude-plugin/plugin.json"].decode("utf-8"))
-    if manifest.get("version") != DIRECTORY_VERSION:
+    if manifest.get("version") != runtime_version():
         found.append(f"version is {manifest.get('version')}")
     if "hooks" in manifest:
         found.append("plugin.json declares hooks")
@@ -426,13 +452,13 @@ def main(argv: list[str]) -> int:
         if found:
             print("\n".join(found), file=sys.stderr)
             return 1
-        print(json.dumps({"ok": True, "version": DIRECTORY_VERSION}))
+        print(json.dumps({"ok": True, "version": runtime_version()}))
         return 0
     if argv[1:]:
         print("usage: directory_edition.py [--check]", file=sys.stderr)
         return 1
     write()
-    print(json.dumps({"ok": True, "version": DIRECTORY_VERSION, "files": len(render())}))
+    print(json.dumps({"ok": True, "version": runtime_version(), "files": len(render())}))
     return 0
 
 

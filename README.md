@@ -5,7 +5,7 @@
 A **Dobeu Tech Solutions LLC** product. New York, NY · [dobeu.net](https://dobeu.net)
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-5A4FAB)
-![Version 5.11.3](https://img.shields.io/badge/version-5.11.3-6B5CE7)
+![Version 6.1.0](https://img.shields.io/badge/version-6.1.0-6B5CE7)
 
 `dt` turns one task into a planned, built, reviewed and verified pull request, with you approving at the points that matter. Commands use the form `/dt:<command>`. In the plugin directory it is listed as DT: Init to Ship Auto Agent Orchestrator.
 
@@ -109,7 +109,7 @@ The [plugin changelog](plugins/dts2-runtime/CHANGELOG.md) lists every release, n
 
 3.0.0 was the first public release. It introduced the end-state interview, the Plan and Ship checkpoints, the roster and deployment verification.
 
-The Claude plugin directory tracks `plugins/dts2-harness`, an instruction edition generated from the full harness. It has the skills and roles, and it does not include hooks or scripts. Regenerate it with `python3 plugins/dts2-runtime/scripts/directory_edition.py`.
+The Claude plugin directory tracks `plugins/dts2-harness`, an instruction edition generated from the full harness. It has the skills and roles, and it does not include hooks or scripts. The edition carries the same version number as the full harness and is never the marketplace source. Regenerate it with `python3 plugins/dts2-runtime/scripts/directory_edition.py`.
 
 ## Cursor
 
