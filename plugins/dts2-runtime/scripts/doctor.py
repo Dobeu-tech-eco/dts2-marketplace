@@ -193,7 +193,7 @@ def inside_os_sandbox(platform: str = sys.platform) -> bool:
         check = ctypes.CDLL(MACOS_LIBSYSTEM).sandbox_check
         check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
         check.restype = ctypes.c_int
-        return bool(check(os.getpid(), None, 0))
+        return check(os.getpid(), None, 0) == 1  # -1 is an error, not a sandbox
     except (OSError, AttributeError):
         return False
 

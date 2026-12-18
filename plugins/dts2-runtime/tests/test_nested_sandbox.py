@@ -73,7 +73,12 @@ class HeadKeepsUnsandboxedRetries(Repo):
 
     def test_ensure_run_repairs_the_block_an_older_harness_wrote(self) -> None:
         self.write_local({"sandbox": dict(LEGACY_HEAD_BLOCK), "model": "opus"})
-        self.ensure(None)
+        preview = unattended.diff("local", self.root, self.root / "h")
+        self.assertTrue(preview["changed"])
+        self.assertIn("sandbox.allowUnsandboxedCommands", preview["repaired"])
+        self.assertNotIn("sandbox.allowUnsandboxedCommands", preview["kept"])
+        result = unattended.apply("local", self.root, self.root / "h", False)
+        self.assertEqual(result["repaired"]["sandbox.allowUnsandboxedCommands"], {"was": False, "now": True})
         saved = self.saved()
         self.assertEqual(saved["sandbox"], template_sandbox())
         self.assertEqual(saved["model"], "opus")

@@ -156,16 +156,31 @@ def backup_path(path: Path) -> Path:
     return candidate
 
 
+def repair_legacy_head_block(current: dict[str, Any], merged: dict[str, Any], changes: dict[str, Any], strict: dict[str, Any]) -> None:
+    """Replace the exact head block an older harness wrote (LEGACY_HEAD_SANDBOX) with the template's, and report it under
+    `repaired` instead of `kept`. The same block written by hand is replaced too: the two cannot be told apart."""
+    if current.get("sandbox") != LEGACY_HEAD_SANDBOX:
+        return
+    merged["sandbox"] = copy.deepcopy(strict)
+    for key, value in strict.items():
+        where: str = f"sandbox.{key}"
+        if LEGACY_HEAD_SANDBOX.get(key) != value:
+            changes["kept"].pop(where, None)
+            changes.setdefault("repaired", {})[where] = {"was": LEGACY_HEAD_SANDBOX.get(key), "now": value}
+
+
 def plan(scope: str, cwd: Path, home: Path) -> tuple[Path, dict[str, Any], dict[str, Any], dict[str, Any]]:
     target: Path = settings_path(scope, cwd, home)
     current: dict[str, Any] = load_json_object(target, missing_ok=True)
-    merged, changes = merge(current, load_json_object(TEMPLATE, missing_ok=False))
+    profile: dict[str, Any] = load_json_object(TEMPLATE, missing_ok=False)
+    merged, changes = merge(current, profile)
+    repair_legacy_head_block(current, merged, changes, profile["sandbox"])
     return target, current, merged, changes
 
 
 def diff(scope: str, cwd: Path, home: Path) -> dict[str, Any]:
     target, _, _, changes = plan(scope, cwd, home)
-    return {"settings": str(target), **changes, "changed": bool(changes["added"])}
+    return {"settings": str(target), **changes, "changed": bool(changes["added"] or changes.get("repaired"))}
 
 
 def is_relaxed(block: dict[str, Any]) -> bool:
@@ -238,8 +253,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
     if sandbox_fallback:
         profile.pop("sandbox", None)
     merged, changes = merge(current, profile)
-    if not sandbox_fallback and current.get("sandbox") == LEGACY_HEAD_SANDBOX:
-        merged["sandbox"] = copy.deepcopy(strict)  # repair the block an older harness wrote (see LEGACY_HEAD_SANDBOX)
+    if not sandbox_fallback:
+        repair_legacy_head_block(current, merged, changes, strict)
     relaxed: dict[str, Any] | None = None
     restore: Path | None = None
     if sandbox_fallback:
