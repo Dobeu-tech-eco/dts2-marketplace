@@ -22,8 +22,8 @@ from model_call import (
 )
 from proc import RESUME_ENV, SON_FILE, cli_version, clear_exit, option_index, read_record, reap_old_group, record_son_start, set_option, son_process_path, son_session, version_problem, wrap_son, write_exit
 from son_stream import SonWatcher
-from doctor import prepare_sandbox
-from unattended import recorded_relaxed_targets, relax_unattended_sandbox, restore_unattended_sandbox, sandbox_off_allowed, sandbox_off_refusal
+from doctor import nested_sandbox, prepare_sandbox
+from unattended import recorded_relaxed_targets, relax_unattended_sandbox, restore_unattended_sandbox, sandbox_nested_refusal, sandbox_off_allowed, sandbox_off_refusal
 from son_launch import auth_problem, cli_too_old, init_plugin_errors, launch_flags, prepare_lane, provider_env, sandbox_config, son_env, write_scope
 from state_io import atomic_write
 
@@ -46,19 +46,6 @@ START_MODEL_KEY: Final[str] = "start_model"  # status.json: the model a lane's s
 def claude_version(cwd: Path) -> str | None:
     code, out = run([*binary("DTS2_CLAUDE_BIN", "claude"), "--version"], cwd)
     return cli_version(out) if code == 0 else None
-
-
-def push_access_problem(cwd: Path, env: dict[str, str]) -> str | None:
-    """Why the son env cannot reach the remote (it has no GH_TOKEN or SSH_AUTH_SOCK unless the owner passes them), or None."""
-    try:
-        done = subprocess.run([*binary("DTS2_GIT_BIN", "git"), "ls-remote", "--exit-code", "origin", "HEAD"], cwd=str(cwd), env=env,
-                              capture_output=True, text=True, timeout=TIMEOUT_S, stdin=subprocess.DEVNULL, check=False)
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        return f"`git ls-remote origin` could not run under the son env: {exc}"
-    if done.returncode == 0:
-        return None
-    return ("`git ls-remote origin` fails under the son env, so a son cannot push or open PRs; pass the credential it needs "
-            "(for example GH_TOKEN, or SSH_AUTH_SOCK for ssh remotes) with DTS2_SON_ENV_PASS")
 
 
 SON_ENV_CHANGE: Final[re.Pattern[str]] = re.compile(  # `DTS2_SON=0`, `env -u DTS2_SON`, `env -iuDTS2_SON`, `--unset=DTS2_SON`, `unset DTS2_SON`
@@ -89,9 +76,10 @@ def sandbox_tool_text() -> str:
 
 
 def refuse_sandbox_off(runs_dir: Path, stamp: str, pinned: Any, reason: str) -> dict[str, Any]:
-    """A failed sandbox probe without the `unsafe_no_sandbox` / `sandbox-fallback` grant: fail preflight with the refusal text, leave
-    the settings alone and write no fallback record. Spawn then refuses, because preflight did not pass."""
-    problems: list[str] = [sandbox_off_refusal(reason)]
+    """A failed sandbox probe without the `unsafe_no_sandbox` / `sandbox-fallback` grant, or one that failed only because it ran
+    inside the caller's own session sandbox: fail preflight with the refusal text, leave the settings alone and write no
+    fallback record. Spawn then refuses, because preflight did not pass."""
+    problems: list[str] = [sandbox_nested_refusal(reason) if nested_sandbox(reason) else sandbox_off_refusal(reason)]
     update_run(runs_dir, stamp, {"claude_version": pinned if isinstance(pinned, str) else None, "preflight_ok": False,
                                  "checked": int(time.time()), "problems": problems, "sandbox_fallback": None})
     append_ledger(runs_dir, stamp, {"lane": "-", "event": "preflight", "ok": False, "version": None, "problems": problems})
@@ -102,13 +90,14 @@ def refuse_sandbox_off(runs_dir: Path, stamp: str, pinned: Any, reason: str) -> 
 def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     """Pin `claude --version` in the run's run.json and prove the real son launch answers within 30 s: `claude -p ok` with
     the son's flags, settings and env, so auth, the sandbox (bwrap with failIfUnavailable) and the flags fail once here and
-    not in every son. Also proves the son env can reach the remote. A second preflight that finds another version refuses.
+    not in every son. Also proves the head can publish; a son only commits (ruling Q1), so its env, which drops the system
+    git config and with it a keychain credential helper, is not asked to reach the remote. A second preflight that finds another version refuses.
     Fails closed: spawn refuses without a passing preflight."""
     pinned: Any = read_run(runs_dir, stamp).claude_version
     fallback = "native Windows has no OS sandbox" if portable.IS_WINDOWS else None
     if not portable.IS_WINDOWS and (sandbox_config(cwd)["enabled"] or recorded_relaxed_targets(cwd)):  # a relaxed block is probed again
         fallback = prepare_sandbox()
-    if fallback and not portable.IS_WINDOWS and not sandbox_off_allowed(cwd):
+    if fallback and not portable.IS_WINDOWS and (nested_sandbox(fallback) or not sandbox_off_allowed(cwd)):
         return refuse_sandbox_off(runs_dir, stamp, pinned, fallback)  # turning the sandbox off needs the person's grant: nothing is written
     if fallback:
         relax_unattended_sandbox(cwd, fallback)
@@ -137,7 +126,8 @@ def preflight(runs_dir: Path, stamp: str, cwd: Path) -> dict[str, Any]:
     plugin_errors: list[str] = init_plugin_errors(call["stdout"])
     if plugin_errors:
         problems.append(f"a plugin failed to load in the son launch ({'; '.join(plugin_errors)[:300]}), so the guard hooks may not run")
-    problems += [p for p in (push_access_problem(cwd, env), head_push_problem(cwd)) if p is not None]
+    publish: str | None = head_push_problem(cwd)  # sons only commit (ruling Q1); their env is never asked to reach the remote
+    problems += [publish] if publish is not None else []
     ok: bool = not problems
     record: dict[str, Any] = {"claude_version": pinned if isinstance(pinned, str) else version, "preflight_ok": ok,
                               "checked": int(time.time()), "problems": problems, "sandbox_fallback": fallback}

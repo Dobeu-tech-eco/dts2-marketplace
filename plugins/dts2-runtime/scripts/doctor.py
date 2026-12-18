@@ -9,6 +9,7 @@ DTS2_CLAUDE_BIN and DTS2_GIT_BIN override the binaries (a .py value runs under t
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -40,6 +41,10 @@ BWRAP_PROBE_FLAGS: Final[tuple[str, ...]] = ("--ro-bind", "/", "/", "--dev", "/d
                                              "--die-with-parent", "--new-session", "--")
 PROBE_REASON_MAX: Final[int] = 300
 PROBE_PREFIX: Final[str] = "sandbox probe failed: "
+# What macOS prints when sandbox-exec runs inside a process that is already sandboxed (a sandboxed Claude Code session):
+# the sandbox works, it only refuses to stack a second profile.
+MACOS_NESTED_MARK: Final[str] = "sandbox_apply: Operation not permitted"
+MACOS_LIBSYSTEM: Final[str] = "/usr/lib/libSystem.B.dylib"
 WINDOWS_PLATFORM: Final[str] = "win32"
 WINDOWS_WARN: Final[str] = ("native Windows: no OS sandbox; DPP preflight records a sandbox fallback; "
                             "WSL2 gives full sandboxing (docs/RUNTIMES.md)")
@@ -177,6 +182,28 @@ def probe_sandbox() -> str | None:
 def probed_reason() -> str | None:
     reason: str | None = probe_sandbox()
     return f"{PROBE_PREFIX}{reason}" if reason else None
+
+
+def inside_os_sandbox(platform: str = sys.platform) -> bool:
+    """True when this process already runs under a macOS sandbox profile (sandbox_check on our own pid). False elsewhere
+    or when the check cannot run."""
+    if platform != "darwin":
+        return False
+    try:
+        check = ctypes.CDLL(MACOS_LIBSYSTEM).sandbox_check
+        check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        check.restype = ctypes.c_int
+        return check(os.getpid(), None, 0) == 1  # -1 is an error, not a sandbox
+    except (OSError, AttributeError):
+        return False
+
+
+def nested_sandbox(reason: str | None, platform: str = sys.platform) -> bool:
+    """True when a failed probe says only that it ran inside another sandbox (the caller's own session sandbox), not that this
+    machine cannot sandbox. Known on macOS: sandbox-exec exits 71 with `sandbox_apply: Operation not permitted`."""
+    if not reason or not reason.startswith(PROBE_PREFIX) or platform != "darwin":
+        return False
+    return MACOS_NESTED_MARK in reason or inside_os_sandbox(platform)
 
 
 def prepare_sandbox() -> str | None:

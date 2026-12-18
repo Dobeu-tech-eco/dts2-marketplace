@@ -271,10 +271,11 @@ class PreflightLaunchTests(unittest.TestCase):
         self.assertNotIn("--bare", lines)
         self.assertEqual(lines[-1], "1")  # DTS2_SON reached the child
 
-    def test_unreachable_remote_names_the_pass_through_variable(self) -> None:
+    def test_a_remote_the_son_env_cannot_read_is_not_a_problem(self) -> None:
+        # Sons only commit (ruling Q1). Their env drops the system git config (a macOS keychain helper), so an ls-remote there
+        # failed on every keychain-backed HTTPS remote; the head's own push dry-run is the remote check.
         result = self.preflight(DTS2_FAKE_LSREMOTE="2")
-        self.assertTrue(any("DTS2_SON_ENV_PASS" in p for p in result["problems"]), result)
-        self.assertFalse(result["ok"])
+        self.assertFalse(any("DTS2_SON_ENV_PASS" in p or "ls-remote" in p for p in result["problems"]), result)
 
     def test_reachable_remote_adds_no_access_problem(self) -> None:
         result = self.preflight()

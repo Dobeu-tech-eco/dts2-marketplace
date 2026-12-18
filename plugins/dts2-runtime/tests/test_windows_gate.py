@@ -123,7 +123,6 @@ class WindowsGate(unittest.TestCase):
                 mock.patch.object(supervisor, "invoke", return_value=failed), \
                 mock.patch.object(supervisor, "claude_version", return_value=None), \
                 mock.patch.object(supervisor, "auth_problem", return_value=None), \
-                mock.patch.object(supervisor, "push_access_problem", return_value=None), \
                 mock.patch.object(supervisor, "head_push_problem", return_value=None):
             report = supervisor.preflight(self.runs, STAMP, self.repo)
         joined = " ".join(report["problems"])

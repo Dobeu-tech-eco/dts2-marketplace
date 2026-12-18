@@ -14,7 +14,7 @@ _Released 2026-12-18_
 ### Changed
 - The full harness and the instruction edition now share one version number. The edition's manifest takes its version from the full harness, and its changelog keeps the 6.0.1 and 6.0.0 entries in version order.
 - The marketplace lists only `dt` and points at the full harness (`plugins/dts2-runtime`).
-- The jump from 5.11.2 to 6.1.0 has no breaking change. It only moves the full harness above the edition's old 6.0.x numbers.
+- The jump from 5.11.3 to 6.1.0 has no breaking change. It only moves the full harness above the edition's old 6.0.x numbers.
 
 ### Added
 - `tests/test_marketplace_listing.py` fails when a second plugin is listed, when the listing version is stale, or when any plugin folder carries a higher version than the listing.
@@ -30,6 +30,15 @@ Use masked configuration for remote knowledge access, simplify listing metadata 
 _Released 2026-11-07_
 
 Directory edition for the Claude plugin directory. Skills, roles, and documents only. Hooks and scripts stay in the GitHub marketplace install (`plugins/dts2-runtime`), because an unverified organization cannot publish them.
+
+## [5.11.3]
+
+_Released 2026-12-18_
+
+### Fixed
+- `unattended.py ensure-run` no longer locks a head session that already runs inside the Claude Code sandbox (T3 Code on macOS) out of its own lanes. The unattended profile used to write `sandbox.allowUnsandboxedCommands: false` into the head's `.claude/settings.local.json`, so once Claude Code reloaded it the head could not run the sandbox probe, `git worktree add` or `gh` outside its sandbox, and `lanes.py preflight` failed. The head block now keeps the sandbox on with `allowUnsandboxedCommands: true`: under `dontAsk`, only commands on the profile's allowlist may retry outside the sandbox, and every other retry is denied. Sons still get the strict block (`allowUnsandboxedCommands: false`) through their own `--settings`, which wins over the local file. `ensure-run` and `apply` replace the exact block 5.11.2 and older wrote and report it under `repaired` (`diff` shows it first); the same block written by hand cannot be told apart and is replaced too, while a block with any other keys is the person's and stays. The trade-off: the head can now run allowlisted commands, including the test runners, outside its sandbox.
+- A probe that fails only because it ran inside another sandbox (macOS `sandbox-exec` exit 71, `sandbox_apply: Operation not permitted`, or a `sandbox_check` on the running process) is now named as such. `ensure-run`, `apply` and lane preflight say the sandbox works, tell the person to run the command outside the session sandbox, change nothing, and never turn the sandbox off, even with the `unsafe_no_sandbox` grant.
+- Lane preflight no longer runs `git ls-remote origin` under the son env. Sons only commit and the head publishes (ruling Q1), and the son env drops the system git config, so on macOS an HTTPS remote that uses the keychain helper failed the check every time. The head's own `git push --dry-run` stays the remote check.
 
 ## [5.11.2]
 

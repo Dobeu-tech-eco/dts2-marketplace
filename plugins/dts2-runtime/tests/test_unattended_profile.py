@@ -40,7 +40,7 @@ class ProfileTemplateTests(unittest.TestCase):
         self.assertEqual(profile["permissions"]["defaultMode"], "dontAsk")
         self.assertEqual(profile["permissions"]["disableBypassPermissionsMode"], "disable")
         self.assertTrue(profile["sandbox"]["enabled"])
-        self.assertFalse(profile["sandbox"]["allowUnsandboxedCommands"])
+        self.assertTrue(profile["sandbox"]["allowUnsandboxedCommands"], "the head keeps allowlisted unsandboxed retries; sons get the strict block")
 
     def test_every_policy_deny_rule_is_mirrored(self) -> None:
         ids = [rule["id"] for rule in json.loads(POLICY.read_text(encoding="utf-8"))["deny"]]
@@ -288,7 +288,8 @@ class SandboxRelaxTests(unittest.TestCase):
         box = self.saved()["sandbox"]
         self.assertIs(box["enabled"], True)
         self.assertIs(box["failIfUnavailable"], True)
-        self.assertIs(box["allowUnsandboxedCommands"], False)
+        self.assertIs(box["allowUnsandboxedCommands"], True)
+        self.assertEqual(box, template()["sandbox"])
         self.assertFalse(self.record.exists())
 
     def test_user_written_enabled_false_block_without_a_record_is_untouched_on_probe_pass(self) -> None:

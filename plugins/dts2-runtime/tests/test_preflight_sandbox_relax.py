@@ -47,7 +47,6 @@ class PreflightSandboxRelax(unittest.TestCase):
                 mock.patch.object(supervisor, "invoke", return_value=PASSED), \
                 mock.patch.object(supervisor, "claude_version", return_value=None), \
                 mock.patch.object(supervisor, "auth_problem", return_value=None), \
-                mock.patch.object(supervisor, "push_access_problem", return_value=None), \
                 mock.patch.object(supervisor, "head_push_problem", return_value=None), \
                 mock.patch.object(Path, "home", return_value=self.repo / "h"), contextlib.redirect_stderr(err):
             return supervisor.preflight(self.runs, STAMP, self.repo), err.getvalue()
