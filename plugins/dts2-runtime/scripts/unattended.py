@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import approvals  # noqa: E402
 import portable  # noqa: E402
 import miniyaml  # noqa: E402
-from doctor import prepare_sandbox  # noqa: E402
+from doctor import nested_sandbox, prepare_sandbox  # noqa: E402
 from state_io import CONFIG_REL, SANDBOX_FALLBACK_REL, FileStore, LockBusy, atomic_write  # noqa: E402
 
 PLUGIN_ROOT: Final[Path] = Path(__file__).resolve().parent.parent
@@ -39,6 +39,11 @@ ENV_VAR: Final[str] = "DTS2_UNATTENDED"
 # turned OFF, because with `enabled` true Claude Code still tries to start it for every Bash command and they all die. The strict
 # template block comes back once a probe passes again.
 RELAXED_SANDBOX: Final[dict[str, bool]] = {"enabled": False, "failIfUnavailable": False, "allowUnsandboxedCommands": True}
+# The head block that 5.11.2 and older wrote. Its allowUnsandboxedCommands false locked a head that runs inside the session
+# sandbox (T3 Code on macOS) out of every unsandboxed retry, so the probe, `git worktree add` and `gh` could not run at all.
+# Sons get the strict block from `son_launch.son_settings` (passed with --settings, which wins over local settings); the head
+# keeps the sandbox on and may retry only allowlisted commands outside it. This exact block is replaced by the template's.
+LEGACY_HEAD_SANDBOX: Final[dict[str, bool]] = {"enabled": True, "failIfUnavailable": True, "allowUnsandboxedCommands": False}
 JSON_INDENT: Final[int] = 2
 BANNER_HEAD: Final[str] = "WARNING: OS SANDBOX RELAXED"
 TRUE_WORDS: Final[frozenset[str]] = frozenset({"1", "true", "yes", "on"})
@@ -83,6 +88,15 @@ def sandbox_off_refusal(reason: str) -> str:
             "  To allow the sandbox-off fallback for this repo, add this to .claude/settings.local.json yourself (a model cannot) and run again:\n"
             f'    {{"{approvals.APPROVALS_KEY}": {{"{SANDBOX_GRANT_KIND}": ["{SANDBOX_GRANT_KEY}"]}}}}\n'
             "  Or fix the sandbox (see `python3 scripts/doctor.py`), or run under WSL2 or a machine where it starts.")
+
+
+def sandbox_nested_refusal(reason: str) -> str:
+    """A probe that failed only because it ran inside this session's own sandbox: the OS sandbox works, so nothing is relaxed."""
+    return (f"the sandbox probe ran inside this session's own sandbox ({reason}). macOS refuses a sandbox inside a sandbox, so "
+            "this says nothing about the machine and the sandbox is NOT turned off. Nothing was changed.\n"
+            "  Run this command outside the session sandbox: Claude retries it unsandboxed when sandbox.allowUnsandboxedCommands "
+            "is true (the default) in ~/.claude/settings.json and the project's settings, so remove any false value there, "
+            "or run it in a terminal that is not sandboxed. Lanes still run under the strict sandbox.")
 
 
 def load_json_object(path: Path, missing_ok: bool) -> dict[str, Any]:
@@ -212,6 +226,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
           sandbox_probed: bool = False) -> dict[str, Any]:
     """Apply the profile. `sandbox_fallback` (a probe failure reason) writes the relaxed sandbox block over any block there,
     strict or not; `sandbox_probed` says a probe passed, which restores a block this harness relaxed earlier."""
+    if sandbox_fallback and nested_sandbox(sandbox_fallback):
+        raise ProfileError(sandbox_nested_refusal(sandbox_fallback))  # the sandbox works: never relax it, grant or not
     # Native Windows has no OS sandbox at all; each lane there already needs its own unsafe_no_sandbox approval.
     if sandbox_fallback and not portable.IS_WINDOWS and not sandbox_off_allowed(cwd):
         raise ProfileError(sandbox_off_refusal(sandbox_fallback))
@@ -222,6 +238,8 @@ def apply(scope: str, cwd: Path, home: Path, dry_run: bool, *, sandbox_fallback:
     if sandbox_fallback:
         profile.pop("sandbox", None)
     merged, changes = merge(current, profile)
+    if not sandbox_fallback and current.get("sandbox") == LEGACY_HEAD_SANDBOX:
+        merged["sandbox"] = copy.deepcopy(strict)  # repair the block an older harness wrote (see LEGACY_HEAD_SANDBOX)
     relaxed: dict[str, Any] | None = None
     restore: Path | None = None
     if sandbox_fallback:
@@ -322,7 +340,7 @@ def relax_unattended_sandbox(cwd: Path, reason: str) -> list[Path]:
         target: Path = settings_path(scope, cwd, Path.home())
         settings: dict[str, Any] = load_json_object(target, missing_ok=True)
         block: Any = settings.get("sandbox")
-        if block != strict and target not in relaxed_now:
+        if block not in (strict, LEGACY_HEAD_SANDBOX) and target not in relaxed_now:
             continue
         relaxed: dict[str, Any] = {**(block if isinstance(block, dict) else {}), **RELAXED_SANDBOX}
         if relaxed != block:
