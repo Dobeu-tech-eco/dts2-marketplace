@@ -7,6 +7,15 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [6.1.1]
+
+_Released 2026-12-19_
+
+### Added
+- `/dt:setup` has an optional Learn environment step after Personal knowledge (phase file `skills/setup/learn-environment.md`): it offers a notebook MCP server (`notebooklm` by default through notebooklm-mcp-cli, Google's official `gemini-notebook-api`, or `none`), detects an existing registration first, installs only after an explicit yes, never blocks, and never writes a credential. The choice is saved as `learn_env` in `.claude/dts2-harness.local.md` (new template key, default `notebooklm`).
+- `/dt:onboard` lists the Learn environment under "Where to start"; COMMAND-GUIDE.md has the install steps and sources for both servers.
+- `tests/test_text_contracts.py` checks the step, its three options, the `learn_env` key, the explicit-yes rule and the no-credentials rule.
+
 ## [6.1.0]
 
 _Released 2026-12-18_

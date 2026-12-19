@@ -1,0 +1,3 @@
+### Added
+- `/dt:setup` has an optional Learn environment step after Personal knowledge (phase file `skills/setup/learn-environment.md`): it offers a notebook MCP server (`notebooklm` by default through notebooklm-mcp-cli, Google's official `gemini-notebook-api`, or `none`), detects an existing registration first, installs only after an explicit yes, never blocks, and never writes a credential. The choice is saved as `learn_env` in `.claude/dts2-harness.local.md`.
+- `/dt:onboard` lists the Learn environment under "Where to start"; COMMAND-GUIDE.md has the install steps and sources for both servers.

@@ -96,6 +96,7 @@ After the agent list above, run `python3 "$PLUGIN/scripts/dt_gate.py" bridge ros
 8. Many app plugins or MCP servers → `composio` (one connection, then trim overlap).
 9. Database tooling: `/dt-find-skills` suggests database MCP servers and skills for your stack.
 10. Not sure a repo is worth keeping → `/dt-ask-expert` for one repo, `/dt-repo-sweep` for many.
+11. Learning the project → the optional Learn environment step in `setup` (after Personal knowledge, before the interview): a notebook MCP server, `notebooklm` by default, `gemini-notebook-api` (official, Google Cloud) or `none`, recorded as `learn_env`. Installed only after your yes; never blocks.
 
 ## Offer ask-expert when the user doubts a repo
 When the user's answers show doubt about keeping a repo (it is old, unused, abandoned, or they are thinking of deleting or archiving it), suggest `/dt-ask-expert` before setup, in one sentence. For many such repos, suggest `/dt-repo-sweep`. Only suggest; do not start either.
