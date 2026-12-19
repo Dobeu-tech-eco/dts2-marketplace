@@ -31,6 +31,7 @@ profile: blueprint         # file name under the plugin's profiles/ folder, or a
 end_state_threshold: 80
 # Learning
 auto_learn: true          # run learn after the ship checkpoint; false turns it off
+learn_env: notebooklm     # learn environment from /dt:setup: notebooklm | gemini-notebook-api | none (no credentials here)
 # Context guard (PostToolUse hook)
 context_guard: true              # stop the run and re-run setup on a context spike before the plan checkpoint, or when run from a workspace member folder
 context_guard_tool_calls: 250    # tool calls in this session before the guard fires

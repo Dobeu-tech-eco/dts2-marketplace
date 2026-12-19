@@ -146,6 +146,44 @@ class SetupSkillContracts(TextContractMixin):
         self.assertEqual(positions, sorted(positions), "setup rounds are out of order")
 
 
+class LearnEnvironmentContracts(TextContractMixin):
+    SKILL: Final[Path] = PLUGIN_ROOT / "skills" / "setup" / "learn-environment.md"
+    ROUTER: Final[Path] = PLUGIN_ROOT / "skills" / "setup" / "SKILL.md"
+    TEMPLATE: Final[Path] = PLUGIN_ROOT / "templates" / "dts2-harness.local.md"
+    ONBOARD: Final[Path] = PLUGIN_ROOT / "skills" / "onboard" / "SKILL.md"
+    OPTIONS: Final[tuple[str, ...]] = ("notebooklm", "gemini-notebook-api", "none")
+
+    def test_setup_names_step_options_and_key(self) -> None:
+        self.assert_contains(self.ROUTER, [
+            "## Learn environment (optional, never blocks)", "Read `learn-environment.md` (same folder)",
+        ])
+        self.assert_contains(self.SKILL, [
+            "learn_env: notebooklm | gemini-notebook-api | none",
+            "notebooklm (recommended)", "uv tool install notebooklm-mcp-cli", "nlm login",
+            "https://notebook.googleapis.com/mcp", "undocumented Google internal APIs",
+            *[f"`{option}`" for option in self.OPTIONS],
+        ])
+
+    def test_setup_rules_explicit_yes_and_no_credentials(self) -> None:
+        self.assert_contains(self.SKILL, [
+            "only after an explicit yes", "user-scope MCP install outside this project",
+            "Detect first", "claude mcp list", "Learn environment not installed",
+            "No credentials", "never ask the user to paste a token into chat",
+        ])
+
+    def test_step_sits_after_personal_knowledge(self) -> None:
+        text: str = _read(self.ROUTER)
+        positions: list[int] = [
+            text.find("## Personal knowledge"), text.find("## Learn environment"), text.find("## Mode"),
+        ]
+        self.assertNotIn(-1, positions)
+        self.assertEqual(positions, sorted(positions), "Learn environment must follow Personal knowledge")
+
+    def test_template_default_and_onboard_row(self) -> None:
+        self.assert_contains(self.TEMPLATE, ["learn_env: notebooklm"])
+        self.assert_contains(self.ONBOARD, ["Learn environment", "learn_env"])
+
+
 class BuilderAgentTests(TextContractMixin):
     PATH: Final[Path] = AGENTS / "builder.md"
 
@@ -245,7 +283,7 @@ class RunSkillContracts(TextContractMixin):
 
 
 class ReleaseContract(unittest.TestCase):
-    VERSION: Final[str] = "6.1.0"
+    VERSION: Final[str] = "6.1.1"
     SKILL_COUNT: Final[int] = 29
     AGENT_COUNT: Final[int] = 8
     REPO_ROOT: Final[Path] = PLUGIN_ROOT.parent.parent

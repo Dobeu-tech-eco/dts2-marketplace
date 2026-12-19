@@ -243,6 +243,7 @@ Copy `templates/dts2-harness.local.md` to `<repo>/.claude/dts2-harness.local.md`
 | `profile` | `blueprint` | Blueprint file under `profiles/`, or a path, used by `machine-prep`. |
 | `end_state_threshold` | `80` | Clarity score the end-state interview must reach. |
 | `auto_learn` | `true` | Runs `learn` after the ship checkpoint. |
+| `learn_env` | `notebooklm` | Learn environment chosen in `/dt:setup`: `notebooklm`, `gemini-notebook-api` or `none`. Holds no credentials. |
 | `context_guard` | `true` | Stops a run and re-runs setup on a context spike. |
 | `context_guard_tool_calls` | `250` | Tool calls in a session before the guard fires. |
 | `context_guard_mb` | `12` | Transcript size in MB before the guard fires. |

@@ -26,6 +26,10 @@ Run `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/knowledge.py" context --repo <rep
 - `store` is null → say once `No personal knowledge store yet; /dt:knowledge setup creates one (new person) or /dt:knowledge join connects this device to an existing one (private GitHub repo, Cloudflare Worker + D1, or a synced folder).` and continue.
 - Otherwise show the `preferences` and the `terms` named in `repo_matches`, then ASK before using any of them. On a yes, apply mapped ones: `agents.standard` answers the roster and builder-count questions in the interview, so skip them. Without a yes, ask as usual.
 
+## Learn environment (optional, never blocks)
+
+Read `learn-environment.md` (same folder): offer `notebooklm` (default), `gemini-notebook-api` or `none`, install only after an explicit yes, and save `learn_env`.
+
 ## Mode
 
 - One path or the current repo → **single**: Part 1, then Part 2.
@@ -42,6 +46,7 @@ Read the file for a part only when you reach it; do not read ahead. All files ar
 
 | File | Read when |
 |---|---|
+| `learn-environment.md` | After Personal knowledge: the optional Learn environment step. |
 | `phase-1-interview-a.md` | Read `phase-1-interview-a.md` (same folder) when Part 1 starts: greenfield or brownfield, repos, deploy target, other harnesses, agents. |
 | `phase-1-interview-b.md` | Read `phase-1-interview-b.md` (same folder) after the agents question: topology, sections, the question loop, skills, grilling the draft, the end-state approval, and questions from the user. |
 | `phase-2-scaffold.md` | Read `phase-2-scaffold.md` (same folder) when Part 2 starts: single, batch and workspace scaffolding. Skip Part 1 files with `--scaffold-only`. |
