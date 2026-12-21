@@ -778,6 +778,23 @@ def read_only_template(profile: dict[str, Any], role: str) -> list[str]:
         "run it for a role it can do read-only, or set read_only=false with `roster.py rules`")
 
 
+def is_read_only_seat(profile: dict[str, Any], role: str, read_only_rule: bool) -> bool:
+    """True for a seat that only reads and judges: a reviewer, a second opinion, a role the profile lists under
+    `readOnlyRoles`, or any seat whose agent rules say read_only."""
+    covered: set[str] = {base_role(str(r)) for r in profile.get("readOnlyRoles") or []} | {REVIEWER, SECOND_OPINION}
+    return read_only_rule or base_role(role) in covered
+
+
+def check_read_only_model(profile: dict[str, Any], role: str, model: str | None, read_only_rule: bool) -> None:
+    """Refuse a model the profile lists under `readOnlyBlockedModels` for a read-only seat. Those seats read untrusted
+    pull request text, so a model with weak prompt-injection resistance must not hold one."""
+    blocked: dict[str, Any] = profile.get("readOnlyBlockedModels") or {}
+    if model in blocked and is_read_only_seat(profile, role, read_only_rule):
+        raise RosterError(
+            f"model '{model}' is in agent '{profile['name']}' readOnlyBlockedModels and cannot take the read-only seat "
+            f"'{role}': {blocked[model]}")
+
+
 def with_flags(template: list[str], flags: list[str]) -> list[str]:
     """`flags` placed before the `--` (or the prompt token) that ends the options, else at the end."""
     stops: list[int] = [i for i, part in enumerate(template) if part == "--" or part in PROMPT_TOKENS]
@@ -807,6 +824,7 @@ def resolve_command(
     rules_root: Path | None = rules_from or workspace
     rules, warnings = launch_rules(profile, rules_root)
     model: str | None = model_override or profile["models"][tier]
+    check_read_only_model(profile, role, model, rules.get("read_only") is True)
     chosen_effort: str | None = effort or tier_effort(profile, tier)
     template: list[str] = read_only_template(profile, role) if rules.get("read_only") is True else role_template(profile, role)
     argv: list[str] = fill_effort(fill_model(with_flags(template, budget_flags(profile, rules)), model), chosen_effort)

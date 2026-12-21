@@ -30,7 +30,7 @@ SCHEMA_KEYS: Final[frozenset[str]] = frozenset({
 OPTIONAL_KEYS: Final[frozenset[str]] = frozenset({
     "roleCommands", "notes", "stdin", "fallback", "env",
     "tierEffort", "modelEfforts", "explicitOnlyEfforts", "defaultModel", "councilModels",
-    "budgetFlag", "readOnlyCommand", "readOnlyRoles", "leadEligible", "builderOutput",
+    "budgetFlag", "readOnlyCommand", "readOnlyRoles", "leadEligible", "builderOutput", "readOnlyBlockedModels",
 })
 VERIFIED: Final[frozenset[str]] = frozenset({"claude", "codex", "opencode"})
 VERIFIED_MODELS: Final[frozenset[str]] = frozenset({"claude", "codex"})
@@ -455,6 +455,25 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(data["model"], "gpt-6.1-sol")
         self.assertEqual(data["effort"], "high")
         self.assertIn("model_reasoning_effort=high", data["argv"])
+
+    def test_codex_astra_6_3_runs_as_explicit_builder(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "builder", "--tier", "standard",
+                         "--model", "gpt-6.3-astra", "--effort", "high")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data: dict[str, Any] = json.loads(result.stdout)
+        self.assertEqual(data["argv"][data["argv"].index("-m") + 1], "gpt-6.3-astra")
+
+    def test_codex_astra_6_3_refused_for_read_only_seat(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "second-opinion", "--tier", "frontier",
+                         "--model", "gpt-6.3-astra")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("readOnlyBlockedModels", result.stderr)
+        self.assertIn("gpt-6.3-astra", result.stderr)
+
+    def test_codex_frontier_seat_is_not_a_blocked_model(self) -> None:
+        data: dict[str, Any] = json.loads((PROFILE_DIR / "codex.json").read_text())
+        self.assertNotIn(data["models"]["frontier"], data["readOnlyBlockedModels"])
+        self.assertNotIn("ultra", data["modelEfforts"]["gpt-6.3-astra"])
 
     def test_codex_stdin_is_dev_null(self) -> None:
         self.assertEqual(self.resolved("codex", "builder")["stdin"], "/dev/null")
