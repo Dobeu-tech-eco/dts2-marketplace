@@ -285,6 +285,14 @@ def rule_matches(rule: dict[str, Any], words: list[str]) -> bool:
     return bool(rule.get("plus_refspec")) and any(p.startswith("+") and len(p) > 1 for p in positionals[1:])
 
 
+# gh flags that always take a value, in every gh sub-command: long forms plus the global -R (other short forms differ per sub-command).
+GH_VALUE_FLAGS: Final[frozenset[str]] = frozenset({
+    "-R", "--body", "--body-file", "--title", "--repo", "--base", "--head", "--json", "--jq", "--template", "--label",
+    "--assignee", "--reviewer", "--milestone", "--project", "--search", "--limit", "--state", "--author", "--branch",
+    "--workflow", "--ref", "--hostname", "--subject", "--match-head-commit", "--job", "--attempt", "--commit",
+})
+
+
 def expansion_hides_flags(rule: dict[str, Any], words: list[str]) -> bool:
     """A flag-checked rule for a command whose arguments hold a `$` cannot be judged; refuse it (fail closed). A rule with a
     `sub` only judges commands that run that sub-command; a flag-only rule judges every command of its tool."""
@@ -295,7 +303,27 @@ def expansion_hides_flags(rule: dict[str, Any], words: list[str]) -> bool:
     skip: int = len(rule["sub"]) if rule.get("sub") else 0
     if skip and not has_sequence(positionals, rule["sub"], sub_slack(words)):
         return False
+    if view[0] == "gh":
+        positionals, flags = gh_free_words(guard.gh_words(unwrap_runner(words))[0])
     return any(arg.startswith(("$", "`")) for arg in positionals[skip:]) or any("$" in flag or "`" in flag for flag in flags)
+
+
+def gh_free_words(rest: list[str]) -> tuple[list[str], list[str]]:
+    """(positionals, flag names) of a gh command with the value of each long value-taking flag dropped: gh never reads
+    `--body-file "$F"`'s value as a flag, so an expansion there cannot hide one (`--title="$T"` keeps only `--title`)."""
+    positionals: list[str] = []
+    flags: list[str] = []
+    i: int = 0
+    while i < len(rest):
+        word: str = rest[i]
+        if word.startswith("-"):
+            name: str = word.split("=", 1)[0]
+            flags.append(name if name in GH_VALUE_FLAGS else word)
+            i += 2 if name in GH_VALUE_FLAGS and "=" not in word else 1
+            continue
+        positionals.append(word)
+        i += 1
+    return positionals, flags
 
 
 def deny_reason(policy: dict[str, Any], command: str) -> str | None:
@@ -309,8 +337,11 @@ def deny_reason(policy: dict[str, Any], command: str) -> str | None:
         if rule.get("bare_cmd"):
             continue
         for words in lines:
-            if rule_matches(rule, words) or expansion_hides_flags(rule, words):
+            if rule_matches(rule, words):
                 return f"{rule['id']}: {rule['reason']}"
+            if expansion_hides_flags(rule, words):
+                return (f"{rule['id']}: an argument comes from a shell expansion, so the gate cannot rule out "
+                        f"{', '.join(rule.get('flags', []))}; write that argument literally")
     return hidden_command_denial(policy, command, lines)
 
 
