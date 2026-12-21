@@ -72,6 +72,8 @@ CLAUDE_AGENT_ALIASES: Final[frozenset[str]] = frozenset({"opus", "sonnet", "haik
 # Council model ids live in profiles/agents/<provider>.json under `councilModels`:
 #   head: ids reserved for the head of council (never seated as voters)
 #   alternates: frontier ids a provider may field as a further seat when there are not five providers
+# A profile's `voteModels` takes the place of its frontier model in the seat: the first id not marked failed, and the
+# frontier model only once every vote model has failed.
 #   checked / maxAgeDays: when a person last confirmed the ids, and how old that may get before a warning
 DEFAULT_MAX_AGE_DAYS: Final[int] = 90
 INSTANCES_NAME: Final[str] = "instances.json"
@@ -443,7 +445,9 @@ def frontier_model(provider: str) -> str | None:
 
 def candidates(provider: str, extra: list[str], failed: set[str]) -> list[str]:
     block: dict[str, Any] = council_models(provider)
-    models: list[str] = [m for m in (frontier_model(provider), *id_list(block.get("alternates")), *extra) if m]
+    live_votes: list[str] = [m for m in id_list(read_profile(provider).get("voteModels")) if f"{provider}:{m}" not in failed]
+    first: str | None = live_votes[0] if live_votes else frontier_model(provider)
+    models: list[str] = [m for m in (first, *id_list(block.get("alternates")), *extra) if m]
     unique: list[str] = list(dict.fromkeys(models))
     head: set[str] = set(id_list(block.get("head")))
     return [m for m in unique if m not in head and f"{provider}:{m}" not in failed]
