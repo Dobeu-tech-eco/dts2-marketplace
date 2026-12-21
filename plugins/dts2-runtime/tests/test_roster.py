@@ -470,6 +470,13 @@ class CommandTests(unittest.TestCase):
         self.assertIn("readOnlyBlockedModels", result.stderr)
         self.assertIn("gpt-6.3-astra", result.stderr)
 
+    def test_codex_api_refuses_astra_6_3_for_every_seat(self) -> None:
+        for role in ("reviewer", "second-opinion"):
+            result = raw_run("command", "--agent", "codex-api", "--role", role, "--tier", "standard",
+                             "--model", "gpt-6.3-astra")
+            self.assertEqual(result.returncode, 1, role)
+            self.assertIn("readOnlyBlockedModels", result.stderr, role)
+
     def test_codex_frontier_seat_is_not_a_blocked_model(self) -> None:
         data: dict[str, Any] = json.loads((PROFILE_DIR / "codex.json").read_text())
         self.assertNotIn(data["models"]["frontier"], data["readOnlyBlockedModels"])
