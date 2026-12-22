@@ -517,8 +517,8 @@ def read_bodies(text: str, pos: int, pending: list[dict[str, Any]]) -> int | Non
                 doc["body_end"], doc["end"] = pos, end
                 pos = end
                 break
-            if newline < 0:
-                return None
+            if newline < 0 or (not doc["quoted"] and line.endswith("\\")):
+                return None  # bash joins `\`-newline in an unquoted body before it looks for the delimiter; do not guess
             pos = end + 1
     return pos
 

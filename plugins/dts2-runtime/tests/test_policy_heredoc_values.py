@@ -94,6 +94,9 @@ class StillRefused(unittest.TestCase):
             "gh -R $REPO pr merge 5",                   # unquoted global value
             "F=--admin; gh pr merge 5 $F",
             "gh pr merge 5 --body \"$B\" $(echo --admin)",
+            'gh pr merge 5 --body "$@"',                # quoted, but "$@" is many words
+            'gh pr create --title "${ARGS[@]}"',        # same for an array
+            'gh pr create -t "${!PRE@}"',
         ):
             with self.subTest(command=command):
                 self.assert_refused(command, "admin-flag")
@@ -154,6 +157,8 @@ class StillRefused(unittest.TestCase):
             "echo x # cat <<EOF\ngit push -f\nEOF",                 # a comment, not an operator
             "echo $((1<<2))\ngit push -f\n2",                       # arithmetic shift, not an operator
             "myscript <<'EOF'\ngit push -f\nEOF",                   # unknown receiver: fails closed
+            # bash joins "a\" with "EOF", so the first body ends at the second EOF and git push -f runs
+            "cat <<EOF\na\\\nEOF\ncat <<'X'\nEOF\ngit push -f\nX",
         ):
             with self.subTest(command=command):
                 self.assert_refused(command, "force-push")

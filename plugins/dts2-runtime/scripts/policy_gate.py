@@ -360,8 +360,11 @@ def expansion_hides_flags(rule: dict[str, Any], words: list[str]) -> bool:
         return False
     if view[0] == "gh":
         unwrapped: list[str] = unwrap_runner(words)
-        if getattr(words, "split", True) and any("$" in w or "`" in w for w in unwrapped[1:]):
+        expanded: list[str] = [w for w in unwrapped[1:] if "$" in w or "`" in w]
+        if expanded and getattr(words, "split", True):
             return True
+        if any("@" in w.split("$", 1)[-1] for w in expanded if "$" in w):
+            return True  # "$@", "${a[@]}", "${!p@}" expand to many words even inside double quotes
         positionals, flags = gh_free_words(guard.gh_words(unwrapped)[0])
     return any(arg.startswith(("$", "`")) for arg in positionals[skip:]) or any("$" in flag or "`" in flag for flag in flags)
 
