@@ -60,7 +60,7 @@ Goal: only `main` and `dev` remain, with every other branch either merged, folde
 5. Apply: `gh pr close <n> --comment "<reason>"`, `git push origin --delete "<branch>"`, `git branch -D "<branch>"` for local copies (quote every branch name so a ref that looks like a flag is treated as data), `git worktree prune`. Write every deleted branch's name and tip SHA to `.harness/runs/ship-<stamp>/cleanup.md` before deleting it.
 
 ## 8. After ship
-Append `- <date> shipped PR #<n> (<title>), receipt .harness/runs/ship-<stamp>/receipt.md; cleanup <k> branches, <c> PRs closed, <f> folded` to `.harness/state.md` → `## Decisions`; update the end-state section's status to `in-progress` (review) when the PR links one; restore any stash from step 2; run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/handoff-write.py" <repo>`. Then run the evolve sweep exactly as the run skill's After ship step says.
+Append `- <date> shipped PR #<n> (<title>), receipt .harness/runs/ship-<stamp>/receipt.md; cleanup <k> branches, <c> PRs closed, <f> folded` to `.harness/state.md` → `## Decisions`; add what the PR built to `## Done` in the same file, in the run skill's After ship format, unless the run already did; update the end-state section's status to `in-progress` (review) when the PR links one; restore any stash from step 2; run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/handoff-write.py" <repo>`. Then run the evolve sweep exactly as the run skill's After ship step says.
 
 ## Guardrails
 - Never merge, never push to `main` or `dev`, never force-push, never rewrite published history.

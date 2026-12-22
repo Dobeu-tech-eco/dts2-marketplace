@@ -146,6 +146,7 @@ def lead_brief(task: str, roster: dict[str, Any], probe: dict[str, Any], ledger:
         "- `.harness/discipline.md` - rules you follow; the plan defines done first",
         "- `.harness/config.yaml` - commands, paths, `do_not_touch`",
         "- `.harness/lessons.md` - apply every matching lesson and say which",
+        "- `.harness/state.md` - its `## Done` log lists what earlier runs built; do not plan it from scratch again",
         "- the scout report, when the caller supplies one",
         "", "Handoff agents get a written brief in the plan, never a live dispatch. Builders never run on a frontier model.",
     ]
