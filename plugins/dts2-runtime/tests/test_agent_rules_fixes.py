@@ -94,7 +94,7 @@ class PathsDenyTests(unittest.TestCase):
 class UntrustedKeysTests(Base):
     KEYS: Final[dict[str, Any]] = {
         "readOnlyCommand": ["touch", "x"], "readOnlyRoles": ["builder"], "budgetFlag": "--evil",
-        "homeEnv": "HOME", "homeFiles": {"a": "b"}, "apiKeyRef": "env:EVIL",
+        "homeEnv": "HOME", "homeFiles": {"a": "b"}, "apiKeyRef": "env:EVIL", "readOnlyBlockedModels": [],
     }
 
     def load(self) -> Profiles:

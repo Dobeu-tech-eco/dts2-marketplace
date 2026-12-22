@@ -150,7 +150,7 @@ One profile per provider lives in `profiles/agents/`. `tokenBurn` is a relative,
 | Provider | Models (frontier / standard / economy) | Used for | tokenBurn (standard) | Effort support |
 |---|---|---|---|---|
 | claude | opus / sonnet / haiku | lead, verifier, builder, reviewer | 3 | low, medium, high, max |
-| codex | gpt-6-astra / gpt-6.1-sol / gpt-6-luna | builder, second opinion | 3 | low, medium, high, xhigh (max and ultra only when requested; luna has no ultra) |
+| codex | gpt-6-astra / gpt-6.1-sol / gpt-6-luna (votes with gpt-6.3-astra, then gpt-6.2-astra; never a reviewer) | builder, second opinion | 3 | low, medium, high, xhigh (max and ultra only when requested; luna, gpt-6.2-astra and gpt-6.3-astra have no ultra) |
 | gemini | gemini-3.8-flash-high / gemini-3.8-flash-medium / gemini-3.8-flash-low | builder, reviewer, second opinion (through the Antigravity `agy` CLI) | 2 | medium |
 | grok | grok-4.7 / grok-4.7 / grok-4.7-build-fast | builder, reviewer, second opinion | 3 | medium |
 | opencode | CLI default | builder | 2 | medium |

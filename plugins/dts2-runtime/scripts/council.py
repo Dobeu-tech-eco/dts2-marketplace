@@ -34,6 +34,7 @@ import json
 import random
 import re
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
@@ -72,6 +73,8 @@ CLAUDE_AGENT_ALIASES: Final[frozenset[str]] = frozenset({"opus", "sonnet", "haik
 # Council model ids live in profiles/agents/<provider>.json under `councilModels`:
 #   head: ids reserved for the head of council (never seated as voters)
 #   alternates: frontier ids a provider may field as a further seat when there are not five providers
+# A profile's `voteModels` takes the place of its frontier model in the seat: the first id not marked failed, and the
+# frontier model only once every vote model has failed.
 #   checked / maxAgeDays: when a person last confirmed the ids, and how old that may get before a warning
 DEFAULT_MAX_AGE_DAYS: Final[int] = 90
 INSTANCES_NAME: Final[str] = "instances.json"
@@ -443,7 +446,9 @@ def frontier_model(provider: str) -> str | None:
 
 def candidates(provider: str, extra: list[str], failed: set[str]) -> list[str]:
     block: dict[str, Any] = council_models(provider)
-    models: list[str] = [m for m in (frontier_model(provider), *id_list(block.get("alternates")), *extra) if m]
+    live_votes: list[str] = [m for m in id_list(read_profile(provider).get("voteModels")) if f"{provider}:{m}" not in failed]
+    first: str | None = live_votes[0] if live_votes else frontier_model(provider)
+    models: list[str] = [m for m in (first, *id_list(block.get("alternates")), *extra) if m]
     unique: list[str] = list(dict.fromkeys(models))
     head: set[str] = set(id_list(block.get("head")))
     return [m for m in unique if m not in head and f"{provider}:{m}" not in failed]
@@ -515,7 +520,7 @@ def pick_seats(usable: list[str], config: dict[str, list[str]], failed: set[str]
     fresh: list[dict[str, Any]] = [model_freshness(p, today or date.today()) for p in providers if council_models(p)]
     return {"ok": not problems, "seats": seats, "bench": ranked[COUNCIL_SEATS:], "providers": providers,
             "doubled": doubled, "problems": problems, "freshness": fresh,
-            "stale": [f["provider"] for f in fresh if f["stale"]]}
+            "stale": [f["provider"] for f in fresh if f["stale"]], "failed": sorted(failed)}
 
 
 def is_retryable(reason: str) -> bool:
@@ -557,11 +562,50 @@ def next_round(votes_dir: Path, step: str, kind: str, retry: str | None = None, 
             "retried": retrying, "opensRound": not retrying, "votesDir": str(base)}
 
 
+def retry_vote_model(seats_doc: dict[str, Any], failed: str, reason: str) -> dict[str, Any] | None:
+    """The same provider's next model for a failed vote-model seat, or None when the bench should be used."""
+    seat_list: list[dict[str, str]] = list(seats_doc.get("seats") or [])
+    index: int | None = next((i for i, s in enumerate(seat_list) if s.get("seat") == failed), None)
+    if index is None:
+        return None
+    provider: str = seat_list[index]["provider"]
+    model: str = seat_list[index]["model"]
+    votes: list[str] = id_list(read_profile(provider).get("voteModels"))
+    frontier: str | None = frontier_model(provider)
+    chain: list[str] = list(dict.fromkeys([*votes, *([frontier] if frontier else [])]))
+    if model not in chain or model == frontier:
+        return None
+    seated: set[tuple[str, str]] = {(s["provider"], s["model"]) for s in seat_list}
+    known_failed: set[str] = {str(f) for f in seats_doc.get("failed") or []}
+    later: list[str] = [m for m in chain[chain.index(model) + 1:]
+                        if (provider, m) not in seated and f"{provider}:{m}" not in known_failed]
+    if not later:
+        return None
+    chosen: dict[str, str] = seat_entry(provider, later[0])
+    new_seats: list[dict[str, str]] = [chosen if i == index else s for i, s in enumerate(seat_list)]
+    swap: dict[str, Any] = {"from": failed, "to": chosen["seat"], "from_provider": provider, "to_provider": provider,
+                            "reason": reason, "at": int(time.time())}
+    bench: list[dict[str, str]] = [b for b in seats_doc.get("bench") or []
+                                   if (b.get("provider"), b.get("model")) != (provider, later[0])]
+    return {"ok": True, "seats": new_seats, "bench": bench, "swap": swap,
+            "failed": sorted(known_failed | {f"{provider}:{model}"})}
+
+
 def substitute_seat(seats_doc: dict[str, Any], failed: str, ledger: Path | None, step: str,
                     reason: str = REASON_TIMEOUT) -> dict[str, Any]:
     """Replace a timed-out or failed council seat with the next bench entry; the swap goes to the ledger when one is given.
-    Takes the `seats` and `bench` that `seats` printed. Voting and decision rules are not touched."""
+    Takes the `seats`, `bench` and `failed` that `seats` printed, and returns them updated, so the next swap reads
+    this output and never reseats a model that already failed. Voting and decision rules are not touched.
+    A failed vote-model seat first moves to the provider's next `voteModels` id, then to its frontier model,
+    so the provider keeps its seat before the bench is used."""
+    retry: dict[str, Any] | None = retry_vote_model(seats_doc, failed, reason)
+    if retry is not None:
+        if ledger is not None:
+            record_swap(ledger, step, retry["swap"])
+        return retry
     result: dict[str, Any] = swap_seat(list(seats_doc.get("seats") or []), list(seats_doc.get("bench") or []), failed, reason)
+    lost: list[str] = [f"{s['provider']}:{s['model']}" for s in seats_doc.get("seats") or [] if s.get("seat") == failed]
+    result["failed"] = sorted({str(f) for f in seats_doc.get("failed") or []} | set(lost if result["swap"] else []))
     if result["swap"] and ledger is not None:
         record_swap(ledger, step, result["swap"])
     return result
