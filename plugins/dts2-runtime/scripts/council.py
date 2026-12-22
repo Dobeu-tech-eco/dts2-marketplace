@@ -520,7 +520,7 @@ def pick_seats(usable: list[str], config: dict[str, list[str]], failed: set[str]
     fresh: list[dict[str, Any]] = [model_freshness(p, today or date.today()) for p in providers if council_models(p)]
     return {"ok": not problems, "seats": seats, "bench": ranked[COUNCIL_SEATS:], "providers": providers,
             "doubled": doubled, "problems": problems, "freshness": fresh,
-            "stale": [f["provider"] for f in fresh if f["stale"]]}
+            "stale": [f["provider"] for f in fresh if f["stale"]], "failed": sorted(failed)}
 
 
 def is_retryable(reason: str) -> bool:
@@ -576,7 +576,9 @@ def retry_vote_model(seats_doc: dict[str, Any], failed: str, reason: str) -> dic
     if model not in chain or model == frontier:
         return None
     seated: set[tuple[str, str]] = {(s["provider"], s["model"]) for s in seat_list}
-    later: list[str] = [m for m in chain[chain.index(model) + 1:] if (provider, m) not in seated]
+    known_failed: set[str] = {str(f) for f in seats_doc.get("failed") or []}
+    later: list[str] = [m for m in chain[chain.index(model) + 1:]
+                        if (provider, m) not in seated and f"{provider}:{m}" not in known_failed]
     if not later:
         return None
     chosen: dict[str, str] = seat_entry(provider, later[0])
@@ -585,13 +587,15 @@ def retry_vote_model(seats_doc: dict[str, Any], failed: str, reason: str) -> dic
                             "reason": reason, "at": int(time.time())}
     bench: list[dict[str, str]] = [b for b in seats_doc.get("bench") or []
                                    if (b.get("provider"), b.get("model")) != (provider, later[0])]
-    return {"ok": True, "seats": new_seats, "bench": bench, "swap": swap}
+    return {"ok": True, "seats": new_seats, "bench": bench, "swap": swap,
+            "failed": sorted(known_failed | {f"{provider}:{model}"})}
 
 
 def substitute_seat(seats_doc: dict[str, Any], failed: str, ledger: Path | None, step: str,
                     reason: str = REASON_TIMEOUT) -> dict[str, Any]:
     """Replace a timed-out or failed council seat with the next bench entry; the swap goes to the ledger when one is given.
-    Takes the `seats` and `bench` that `seats` printed. Voting and decision rules are not touched.
+    Takes the `seats`, `bench` and `failed` that `seats` printed, and returns them updated, so the next swap reads
+    this output and never reseats a model that already failed. Voting and decision rules are not touched.
     A failed vote-model seat first moves to the provider's next `voteModels` id, then to its frontier model,
     so the provider keeps its seat before the bench is used."""
     retry: dict[str, Any] | None = retry_vote_model(seats_doc, failed, reason)
@@ -600,6 +604,8 @@ def substitute_seat(seats_doc: dict[str, Any], failed: str, ledger: Path | None,
             record_swap(ledger, step, retry["swap"])
         return retry
     result: dict[str, Any] = swap_seat(list(seats_doc.get("seats") or []), list(seats_doc.get("bench") or []), failed, reason)
+    lost: list[str] = [f"{s['provider']}:{s['model']}" for s in seats_doc.get("seats") or [] if s.get("seat") == failed]
+    result["failed"] = sorted({str(f) for f in seats_doc.get("failed") or []} | set(lost if result["swap"] else []))
     if result["swap"] and ledger is not None:
         record_swap(ledger, step, result["swap"])
     return result
