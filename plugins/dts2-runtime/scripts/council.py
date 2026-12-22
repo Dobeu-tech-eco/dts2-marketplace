@@ -583,7 +583,9 @@ def retry_vote_model(seats_doc: dict[str, Any], failed: str, reason: str) -> dic
     new_seats: list[dict[str, str]] = [chosen if i == index else s for i, s in enumerate(seat_list)]
     swap: dict[str, Any] = {"from": failed, "to": chosen["seat"], "from_provider": provider, "to_provider": provider,
                             "reason": reason, "at": int(time.time())}
-    return {"ok": True, "seats": new_seats, "bench": list(seats_doc.get("bench") or []), "swap": swap}
+    bench: list[dict[str, str]] = [b for b in seats_doc.get("bench") or []
+                                   if (b.get("provider"), b.get("model")) != (provider, later[0])]
+    return {"ok": True, "seats": new_seats, "bench": bench, "swap": swap}
 
 
 def substitute_seat(seats_doc: dict[str, Any], failed: str, ledger: Path | None, step: str,

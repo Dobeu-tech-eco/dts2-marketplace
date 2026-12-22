@@ -376,6 +376,15 @@ class SeatsTest(unittest.TestCase):
         third = run_script("council.py", "swap", "--seats", str(third_doc), "--failed", second["swap"]["to"])
         self.assertNotIn("codex", [s["provider"] for s in third["seats"]])
 
+    def test_vote_model_retry_takes_its_model_off_the_bench(self) -> None:
+        picked = seats("claude,codex,gemini,grok,muse", config="council:\n  models: [codex:gpt-6.2-astra]\n")
+        self.assertIn(("codex", "gpt-6.2-astra"), [(b["provider"], b["model"]) for b in picked["bench"]])
+        codex = next(s["seat"] for s in picked["seats"] if s["model"] == "gpt-6.3-astra")
+        doc: Path = write(make_tmp_home(), "seats.json", json.dumps(picked))
+        retried = run_script("council.py", "swap", "--seats", str(doc), "--failed", codex)
+        self.assertIn(("codex", "gpt-6.2-astra"), self.pairs(retried))
+        self.assertNotIn(("codex", "gpt-6.2-astra"), [(b["provider"], b["model"]) for b in retried["bench"]])
+
     def test_not_enough_distinct_models_is_not_ok(self) -> None:
         result = seats("claude,codex")
         self.assertFalse(result["ok"])
