@@ -1,3 +1,5 @@
-hypothesis>=6.170.40
+# hypothesis 6.169 dropped Python 3.10, which CI still tests on main.
+hypothesis>=6.168.5,<6.169; python_version < "3.11"
+hypothesis>=6.170.40; python_version >= "3.11"
 pytest>=9.2.0
 pytest-xdist>=3.8.0
