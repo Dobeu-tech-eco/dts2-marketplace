@@ -28,9 +28,12 @@ OWNS: Final[re.Pattern[str]] = re.compile(r"\|\s*owns:\s*([^|]*)")
 COMPLEXITY: Final[re.Pattern[str]] = re.compile(r"^complexity:\s*(\w+)", re.MULTILINE)
 NO_FOUNDATION: Final[re.Pattern[str]] = re.compile(r"Foundation:\s*none needed", re.IGNORECASE)
 TASK_LINE: Final[re.Pattern[str]] = re.compile(r"^-\s+T\d+\b", re.MULTILINE)
-TASK_ID: Final[re.Pattern[str]] = re.compile(r"^-\s+(T\d+)\b")
-SERVES: Final[re.Pattern[str]] = re.compile(r"\|\s*serves:\s*([^|]*)", re.IGNORECASE)
-SERVES_NOTHING: Final[tuple[str, ...]] = ("", "-", "none", "tbd", "n/a", "?")
+BULLET: Final[re.Pattern[str]] = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(?:\[[ xX]\]\s+)?(.*)$")
+TASK_ID: Final[re.Pattern[str]] = re.compile(r"^\**(T\d+\w*)", re.IGNORECASE)
+SERVES: Final[re.Pattern[str]] = re.compile(r"\|\s*\**serves:\**([^|]*)", re.IGNORECASE)
+SERVES_TRIM: Final[str] = " \t\n*_`.()\"'"
+SERVES_NOTHING: Final[tuple[str, ...]] = ("", "-", "–", "—", "none", "nothing", "unknown", "tbd", "n/a", "?")
+LABEL_CHARS: Final[int] = 40
 
 
 def split_blocks(plan: str) -> list[tuple[str, str]]:
@@ -53,13 +56,25 @@ def owns_of(body: str) -> list[str]:
 
 
 def untraced(label: str, body: str) -> list[str]:
-    """One failure per task line that names no section, acceptance criterion or `task` it serves."""
-    failures: list[str] = []
+    """One failure per task that names nothing it serves. A task is a bullet with a T id or an `owns:`, with its wrapped lines.
+    The value is not looked up in the end state: the reviewer judges whether it is the right section."""
+    tasks: list[str] = []
     for line in body.splitlines():
-        task = TASK_ID.match(line)
-        served = SERVES.search(line)
-        if task and (served is None or served.group(1).strip().lower() in SERVES_NOTHING):
-            failures.append(f"{label}: {task.group(1)} names nothing it serves; add `serves: S<n>`, a criterion or `task`, "
+        bullet = BULLET.match(line)
+        if bullet:
+            tasks.append(bullet.group(1))
+        elif tasks:
+            tasks[-1] += f"\n{line}"
+    failures: list[str] = []
+    for text in tasks:
+        task = TASK_ID.match(text)
+        if not task and not OWNS.search(text):
+            continue
+        served = SERVES.search(text)
+        value: str = served.group(1).strip(SERVES_TRIM).lower() if served else ""
+        if value in SERVES_NOTHING or value.startswith("<"):
+            name: str = task.group(1) if task else text.split("|")[0].strip()[:LABEL_CHARS]
+            failures.append(f"{label}: {name} names nothing it serves; add `serves: S<n>`, a criterion or `task`, "
                             "or ask the owner before planning it")
     return failures
 

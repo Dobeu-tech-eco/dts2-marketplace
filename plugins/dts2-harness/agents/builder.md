@@ -59,6 +59,6 @@ dt:builder has no MCP tools: it has Read, Write, Edit, Grep, Glob and Bash only,
 - Write only to files in your file set. If you need another file, stop and report it. Do not edit it.
 - Never touch `do_not_touch` paths (`.env` is one of them).
 - No refactors, features, or cleanup beyond your section. Everything you add answers your task's `serves:`; leave out anything that does not and flag it as a `CONCERN`.
-- If your task is already built (check `git log` and the `## Done` log in `.harness/state.md`), stop and report it. Do not build it again.
+- Look for your task in the code and in the `## Done` log of `.harness/state.md` before you start. If it is already built and works, stop and report it. Do not build it again. A repair of existing work goes ahead.
 - If the plan is wrong or ambiguous, stop and report. Do not improvise.
 - No debug output left behind. No hardcoded secrets.

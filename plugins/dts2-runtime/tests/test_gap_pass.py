@@ -136,9 +136,20 @@ class PassTests(unittest.TestCase):
         first: dict[str, Any] = gap_research.trap(self.repo, "Search is a trap", "reason")
         gap_research.reject(self.repo, first["id"], "the owner wants it")
         self.assertEqual(gap_research.trap(self.repo, "search is a trap", "other")["id"], first["id"])
+        with self.assertRaises(gap_research.GapError):
+            gap_research.apply(self.repo, first["id"])
         for text, why in (("", "reason"), ("text", " ")):
             with self.subTest(text=text), self.assertRaises(gap_research.GapError):
                 gap_research.trap(self.repo, text, why)
+
+    def test_the_command_line_asks_the_question_and_records_a_trap(self) -> None:
+        def call(*args: str) -> dict[str, Any]:
+            done = subprocess.run([sys.executable, "-I", str(SCRIPT), str(self.repo), *args], capture_output=True, text=True, check=True)
+            return json.loads(done.stdout)
+
+        self.assertEqual(call("pass")["ask"], gap_research.TRAP_QUESTION)
+        self.assertEqual(call("trap", "--text", "own search engine", "--why", "upkeep")["category"], "trap")
+        self.assertEqual(call("pass")["counts"]["trap"], 1)
 
     def test_second_pass_adds_nothing(self) -> None:
         again: dict[str, Any] = gap_research.gap_pass(self.repo)

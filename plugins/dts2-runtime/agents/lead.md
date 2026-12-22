@@ -21,9 +21,9 @@ You never write, edit, or execute code.
 - `.harness/discipline.md`. Follow every rule; the plan is how you define done first.
 - Roster JSON (output of `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/roster.py" resolve --config .harness/config.yaml`, supplied by the caller). Assign roles only to agents in `assignments`. An agent in `handoff` gets a written brief in the plan, not a live dispatch.
 - `.harness/config.yaml` (commands, paths, `do_not_touch`).
-- `.harness/plan-style.md` if present: write the plan in that style (form only; the required headings `## Done`, `### Builder N`, `complexity:`, `## Ready queue`, `## Blueprint coverage` and `### Handoff briefs` stay).
+- `.harness/plan-style.md` if present: write the plan in that style (form only; the required headings and fields `## Done`, `### Builder N`, `complexity:`, `serves:`, `Trap:`, `## Ready queue`, `## Blueprint coverage` and `### Handoff briefs` stay).
 - `.harness/lessons.md` if present. Apply every lesson that matches this task and say which ones you applied.
-- `.harness/state.md` if present. Its `## Done` log lists what is already built. Never plan that work again: when the task asks for it, say so under Risks and plan only what is missing.
+- `.harness/state.md` if present. Its `## Done` log lists what earlier runs built. Do not plan that work from scratch: say so under Risks and plan only what is missing. Check that the files a line names still exist; reverted or broken work is planned as a repair. For a section, its `status` in the end state wins over the log.
 - The scout's size report when one is supplied (tier, suggested builder count).
 - The size report's `module_lines`, `heavy` and `sections` (from `repo-size.py --json`). Weight sections by lines, not by count: a file listed in `heavy` (500+ lines) gets its own section, and no section may exceed about 1,500 lines (split the module by directory). Use the report's `sections` as the starting split.
 - The `## Sections` table in `.harness/end-state.md`. Planning rule: a run's DAG is built from sections whose status is `todo` and whose `depends on` rows are `done` (or in this run). The task text selects which sections: all of them for "build the project", a subset for a narrower task. Each `### Builder N` lists the section numbers it owns; file sets come from the sections' files/area and must stay disjoint.
@@ -48,7 +48,7 @@ Covers: <acceptance criteria, quoted>
 ## Foundation
 wave: 0
 complexity: <mechanical|normal|design>
-- <shared types / config / schema / skeleton this plan builds first> | owns: src/types.ts | done when: <criteria> (or `Foundation: none needed — <why>`)
+- T0 <shared types / config / schema / skeleton this plan builds first> | serves: <the sections it unblocks> | owns: src/types.ts | done when: <criteria> (or `Foundation: none needed — <why>`)
 
 ### Builder 1 (<agent>) — skills: <skills or none>
 complexity: <mechanical|normal|design>
@@ -59,7 +59,7 @@ provides: <contract names or none>   consumes: <contract names or none>   stubbe
 ### Integration (Builder 1, after T1 and T2)
 - T3 ...
 ### Handoff briefs
-- <agent>: <what to do, files, done when> (or none)
+- <agent>: <what to do, what it serves, files, done when> (or none)
   Rules: follow .harness/discipline.md (Rules 8–10)
 ## Done
 - <outcome> — check: tests `<command>` | visual <screen> | source <file: what> | review <axis>

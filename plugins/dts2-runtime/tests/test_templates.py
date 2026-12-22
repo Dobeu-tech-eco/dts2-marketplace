@@ -47,6 +47,16 @@ class TemplateTests(unittest.TestCase):
             for needle in needles:
                 self.assertIn(needle, text, f"{name} lacks {needle!r}")
 
+    def test_text_appended_to_state_never_lands_in_the_done_log(self) -> None:
+        text: str = (TEMPLATES / "state.md").read_text(encoding="utf-8")
+        self.assertGreater(text.index("## Open items"), text.index("## Done"))
+
+    def test_every_path_that_ships_writes_the_done_log(self) -> None:
+        skills: Path = TEMPLATES.parent / "skills"
+        for name in ("run/phase-4-ship.md", "ship/SKILL.md", "dpp/SKILL.md"):
+            with self.subTest(name=name):
+                self.assertIn("`## Done`", (skills / name).read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

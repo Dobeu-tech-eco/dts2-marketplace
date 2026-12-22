@@ -95,6 +95,29 @@ class PlanGateTests(unittest.TestCase):
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn("Builder 1: T1 names nothing it serves", proc.stdout)
 
+    def test_serves_that_names_nothing_in_other_spellings_fails(self) -> None:
+        for bad in ("—", "**none**", "`none`", "(none)", "nothing", "<S#, criterion or task>"):
+            with self.subTest(serves=bad):
+                self.assertEqual(run_gate(GOOD.replace("serves: S1 |", f"serves: {bad} |")).returncode, 1)
+
+    def test_every_bullet_form_of_a_task_is_checked(self) -> None:
+        for form in ("* T1 api", "- **T1** api", "- [ ] T1 api", "1. T1 api", "  - T1 api", "- t1 api", "- T1a api", "- api"):
+            with self.subTest(form=form):
+                self.assertEqual(run_gate(GOOD.replace("- T1 api | serves: S1", form)).returncode, 1)
+
+    def test_bold_and_wrapped_serves_pass(self) -> None:
+        for good in ("| **serves:** S1 |", "|\n  serves: S1 |"):
+            with self.subTest(good=good):
+                proc = run_gate(GOOD.replace("| serves: S1 |", good))
+                self.assertEqual(proc.returncode, 0, proc.stdout)
+
+    def test_the_lead_template_has_a_serves_field_on_each_task(self) -> None:
+        text = (PLUGIN_ROOT / "agents" / "lead.md").read_text(encoding="utf-8")
+        tasks = [line for line in text.splitlines() if line.startswith("- ") and "| owns: src/" in line]
+        self.assertEqual(len(tasks), 2)
+        for line in tasks:
+            self.assertRegex(line, r"^- T\d .*\| serves: <")
+
     def test_serves_is_checked_in_foundation_and_integration(self) -> None:
         plan = GOOD.replace("| serves: S1, S2 ", "").replace('| serves: criterion "records persist" ', "")
         out = run_gate(plan).stdout

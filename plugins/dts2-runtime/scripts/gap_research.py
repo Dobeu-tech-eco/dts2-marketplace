@@ -53,6 +53,10 @@ LEDGER_REL: Final[str] = state_io.rel("research", "gaps.jsonl")
 KINDS: Final[tuple[str, ...]] = ("section", "criterion")
 GAP_KIND: Final[str] = "gap"
 TRAP: Final[str] = "trap"
+TRAP_QUESTION: Final[str] = (
+    "Which choice on this roadmap looks tempting but is probably a trap, and why? Record a real one with "
+    "`gap_research.py <repo> trap --text T --why W`, then run the pass again. If there is none, say what you checked."
+)
 CATEGORIES: Final[tuple[str, ...]] = ("owner", "section", "dependency", "assumption", TRAP)
 PASS_REL: Final[str] = state_io.rel("research", "gap-pass.json")
 ROADMAP_VIEW_REL: Final[str] = roadmap.ROADMAP_REL
@@ -539,7 +543,7 @@ def run(args: argparse.Namespace) -> Any:
     if args.command == "resolve":
         return resolve(repo, args.id, args.note)
     if args.command == "pass":
-        return gap_pass(repo)
+        return {**gap_pass(repo), "ask": TRAP_QUESTION}
     if args.command == "trap":
         return trap(repo, args.text, args.why)
     return reject(repo, args.id, args.reason)
