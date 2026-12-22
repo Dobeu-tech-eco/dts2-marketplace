@@ -269,3 +269,10 @@ class StackReviewText(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UntrackedRuleTests(unittest.TestCase):
+    def test_ship_text_counts_untracked_files_as_the_runs(self) -> None:
+        text: str = read_rel("skills/run/phase-4-ship.md")
+        self.assertIn("git ls-files --others --exclude-standard", text)
+        self.assertIn("`changed_lines`", text)
