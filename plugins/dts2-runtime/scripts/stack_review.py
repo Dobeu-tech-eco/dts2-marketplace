@@ -34,6 +34,7 @@ MIN_CLAUDE_VERSION: Final[tuple[int, int, int]] = (2, 1, 352)
 STACK_FLAG: Final[str] = "--stack"
 # The bundled review skill and its alias, in the order they are tried.
 REVIEW_NAMES: Final[tuple[str, ...]] = ("code-review", "review")
+PRUNED_DIRS: Final[frozenset[str]] = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__"})
 HIDDEN_OVERRIDES: Final[frozenset[str]] = frozenset({"off", "user-invocable-only"})
 SETTINGS_FILES: Final[tuple[str, ...]] = (".claude/settings.json", ".claude/settings.local.json")
 FALLBACK_DEFAULTS: Final[tuple[str, ...]] = ("main", "master")
@@ -82,9 +83,27 @@ def lead_provider(repo: Path) -> str:
     return str(settings_cache.build(repo)["local"]["lead_provider"]).strip().lower()
 
 
+def claude_dirs(repo: Path) -> list[Path]:
+    """Every `.claude` directory that can supply skills or commands: the user's, the repo root's, and nested ones in
+    subfolders (Claude Code also loads those). `.git` and dependency folders are not searched."""
+    found: list[Path] = [Path.home() / ".claude"]
+    for root, dirs, _files in os.walk(repo):
+        dirs[:] = [d for d in dirs if d not in PRUNED_DIRS]
+        if ".claude" in dirs:
+            found.append(Path(root) / ".claude")
+    return found
+
+
 def shadowed(repo: Path, name: str) -> bool:
-    """True when a personal or project skill of this name would answer `/<name>` instead of the bundled skill."""
-    return any((base / ".claude" / "skills" / name / "SKILL.md").is_file() for base in (repo, Path.home()))
+    """True when anything but the bundled skill could answer `/<name>`: a personal, project or nested skill, or a
+    legacy command file (`.claude/commands/**/<name>.md`, which Claude Code also matches by file name)."""
+    for base in claude_dirs(repo):
+        if (base / "skills" / name).exists():
+            return True
+        commands: Path = base / "commands"
+        if commands.is_dir() and any(commands.rglob(f"{name}.md")):
+            return True
+    return False
 
 
 def read_settings(path: Path) -> dict[str, Any]:

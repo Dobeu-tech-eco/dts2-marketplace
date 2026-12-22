@@ -167,6 +167,35 @@ class StackReviewGate(unittest.TestCase):
                 skill.unlink()
                 skill.parent.rmdir()
 
+    def test_legacy_and_nested_commands_shadow_the_bundled_skill(self) -> None:
+        """A `.claude/commands/**/<name>.md` file, or a skill in a nested `.claude`, also answers `/<name>`."""
+        self.stack_run()
+        cases: tuple[Path, ...] = (
+            self.repo / ".claude" / "commands" / "code-review.md",
+            self.home / ".claude" / "commands" / "code-review.md",
+            self.repo / ".claude" / "commands" / "team" / "code-review.md",
+            self.repo / "packages" / "web" / ".claude" / "commands" / "code-review.md",
+            self.repo / "packages" / "web" / ".claude" / "skills" / "code-review" / "SKILL.md",
+        )
+        for path in cases:
+            with self.subTest(path=str(path.relative_to(self.tmp))):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("---\ndescription: x\n---\n", encoding="utf-8")
+                result: dict[str, Any] = self.check()
+                self.assertTrue(result["run"], result)
+                self.assertEqual(result["command"], "/review --stack")
+                path.unlink()
+
+    def test_legacy_commands_on_both_names_skip(self) -> None:
+        self.stack_run()
+        for name in ("code-review", "review"):
+            path: Path = self.repo / ".claude" / "commands" / f"{name}.md"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("x\n", encoding="utf-8")
+        result: dict[str, Any] = self.check()
+        self.assertFalse(result["run"])
+        self.assertEqual(result["reason"], "code-review-shadowed")
+
     def test_both_names_shadowed_skips(self) -> None:
         self.stack_run()
         self.add_skill(self.repo, "code-review")
