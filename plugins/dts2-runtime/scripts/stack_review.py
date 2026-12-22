@@ -5,10 +5,13 @@
 
 The review runs as the last gate before `git commit`, and only when all of these hold:
   - `lead_provider` is `claude` (other leads keep their own review path),
-  - the `claude` CLI is 2.1.352 or later (the release that added `--stack`),
-  - no personal or project skill named `code-review` shadows the bundled command,
-  - the run sits on a stack: its base commit (`--base`, the run's refs/dts2/<stamp>/base) is not yet on the
-    default branch, so the run builds on another branch that has not merged.
+  - the `claude` CLI on PATH is 2.1.352 or later (the release that added `--stack`),
+  - the bundled command can be reached: when a personal or project skill named `code-review` (the companion that
+    first contact installs) shadows `/code-review`, the bundled skill's `/review` alias is used instead; when both
+    names are shadowed, or `disableBundledSkills` or a `skillOverrides` entry hides the skill from Claude, it skips,
+  - the run sits on a stack: its base commit (`--base`, the run's refs/dts2/<stamp>/base) is on none of the trunks
+    (the default branch, local or on origin, and a long-lived `dev` or `develop` on origin), so the run builds on
+    another branch that has not landed yet.
 Any check that cannot be answered skips the review with a reason; Phase 3 has already reviewed the run's own diff.
 The exit code is 0 whenever the JSON was printed.
 """
@@ -28,9 +31,13 @@ import settings_cache  # noqa: E402
 
 CLAUDE_LEAD: Final[str] = "claude"
 MIN_CLAUDE_VERSION: Final[tuple[int, int, int]] = (2, 1, 352)
-REVIEW_COMMAND: Final[str] = "/code-review --stack"
-REVIEW_SKILL: Final[str] = "code-review"
-FALLBACK_DEFAULT: Final[str] = "main"
+STACK_FLAG: Final[str] = "--stack"
+# The bundled review skill and its alias, in the order they are tried.
+REVIEW_NAMES: Final[tuple[str, ...]] = ("code-review", "review")
+HIDDEN_OVERRIDES: Final[frozenset[str]] = frozenset({"off", "user-invocable-only"})
+SETTINGS_FILES: Final[tuple[str, ...]] = (".claude/settings.json", ".claude/settings.local.json")
+FALLBACK_DEFAULTS: Final[tuple[str, ...]] = ("main", "master")
+INTEGRATION_BRANCHES: Final[tuple[str, ...]] = ("dev", "develop")
 TIMEOUT_S: Final[int] = 30
 VERSION_RE: Final[re.Pattern[str]] = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 SAFE_REF: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9][\w./-]{0,199}", re.ASCII)
@@ -75,16 +82,37 @@ def lead_provider(repo: Path) -> str:
     return str(settings_cache.build(repo)["local"]["lead_provider"]).strip().lower()
 
 
-def shadowed(repo: Path) -> bool:
-    """True when a personal or project skill named code-review would answer `/code-review` instead of the bundled one."""
-    return any((base / ".claude" / "skills" / REVIEW_SKILL / "SKILL.md").is_file() for base in (repo, Path.home()))
+def shadowed(repo: Path, name: str) -> bool:
+    """True when a personal or project skill of this name would answer `/<name>` instead of the bundled skill."""
+    return any((base / ".claude" / "skills" / name / "SKILL.md").is_file() for base in (repo, Path.home()))
 
 
-def default_branch(repo: Path) -> str:
-    """The repo's default branch from origin/HEAD, or `main` when git cannot say."""
-    result: tuple[int, str] | None = git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
-    name: str = result[1].strip().removeprefix("refs/remotes/origin/") if result and result[0] == 0 else ""
-    return name if SAFE_REF.fullmatch(name) else FALLBACK_DEFAULT
+def read_settings(path: Path) -> dict[str, Any]:
+    try:
+        data: Any = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def bundled_hidden(repo: Path) -> bool:
+    """True when user or project settings turn bundled skills off or hide the review skill from Claude."""
+    files: list[Path] = [Path.home() / ".claude" / "settings.json", *(repo / rel for rel in SETTINGS_FILES)]
+    for data in (read_settings(path) for path in files):
+        if data.get("disableBundledSkills") is True:
+            return True
+        overrides: Any = data.get("skillOverrides")
+        if isinstance(overrides, dict) and any(overrides.get(name) in HIDDEN_OVERRIDES for name in REVIEW_NAMES):
+            return True
+    return False
+
+
+def review_command(repo: Path) -> str | None:
+    """`/code-review --stack`, or `/review --stack` when a skill shadows `/code-review`; None when both are shadowed."""
+    for name in REVIEW_NAMES:
+        if not shadowed(repo, name):
+            return f"/{name} {STACK_FLAG}"
+    return None
 
 
 def resolve(repo: Path, ref: str) -> str | None:
@@ -94,21 +122,43 @@ def resolve(repo: Path, ref: str) -> str | None:
     return result[1].strip() if result and result[0] == 0 and result[1].strip() else None
 
 
-def default_tip(repo: Path, branch: str) -> str | None:
-    """The default branch's tip, preferring the remote copy so a stale local branch does not hide a merge."""
-    return resolve(repo, f"origin/{branch}") or resolve(repo, branch)
+def default_tips(repo: Path, branch: str) -> list[str]:
+    """Tips of the default branch on origin and locally: unpushed commits on local main are trunk, not a stack."""
+    return [sha for sha in (resolve(repo, f"origin/{branch}"), resolve(repo, branch)) if sha]
 
 
-def stacked(repo: Path, base: str, branch: str) -> bool | None:
-    """True when the base commit is not on the default branch yet; None when git cannot tell."""
-    base_sha: str | None = resolve(repo, base)
-    tip: str | None = default_tip(repo, branch)
-    if base_sha is None or tip is None:
-        return None
+def default_branch(repo: Path) -> str:
+    """The repo's default branch from origin/HEAD, else the first of main and master that exists, else `main`."""
+    result: tuple[int, str] | None = git(repo, "symbolic-ref", "refs/remotes/origin/HEAD")
+    name: str = result[1].strip().removeprefix("refs/remotes/origin/") if result and result[0] == 0 else ""
+    if SAFE_REF.fullmatch(name):
+        return name
+    return next((cand for cand in FALLBACK_DEFAULTS if default_tips(repo, cand)), FALLBACK_DEFAULTS[0])
+
+
+def trunk_tips(repo: Path, branch: str) -> list[str]:
+    """The default branch's tips plus long-lived integration branches on origin."""
+    extra: list[str | None] = [resolve(repo, f"origin/{name}") for name in INTEGRATION_BRANCHES if name != branch]
+    return list(dict.fromkeys([*default_tips(repo, branch), *(sha for sha in extra if sha)]))
+
+
+def on_trunk(repo: Path, base_sha: str, tip: str) -> bool | None:
     result: tuple[int, str] | None = git(repo, "merge-base", "--is-ancestor", base_sha, tip)
     if result is None or result[0] not in (IS_ANCESTOR, NOT_ANCESTOR):
         return None
-    return result[0] == NOT_ANCESTOR
+    return result[0] == IS_ANCESTOR
+
+
+def stacked(repo: Path, base: str, branch: str) -> bool | None:
+    """True when the base commit is on none of the trunks; None when git cannot tell."""
+    base_sha: str | None = resolve(repo, base)
+    tips: list[str] = trunk_tips(repo, branch)
+    if base_sha is None or not tips:
+        return None
+    answers: list[bool | None] = [on_trunk(repo, base_sha, tip) for tip in tips]
+    if any(answers):
+        return False
+    return None if None in answers else True
 
 
 def version_text(version: tuple[int, int, int] | None) -> str | None:
@@ -117,7 +167,7 @@ def version_text(version: tuple[int, int, int] | None) -> str | None:
 
 def check(repo: Path, base: str, branch: str | None = None) -> dict[str, Any]:
     lead: str = lead_provider(repo)
-    out: dict[str, Any] = {"run": False, "command": REVIEW_COMMAND, "lead": lead, "base": base}
+    out: dict[str, Any] = {"run": False, "command": None, "lead": lead, "base": base}
     if lead != CLAUDE_LEAD:
         return {**out, "reason": "lead-not-claude"}
     version: tuple[int, int, int] | None = claude_version(repo)
@@ -127,8 +177,12 @@ def check(repo: Path, base: str, branch: str | None = None) -> dict[str, Any]:
         return {**out, "reason": "claude-version-unknown"}
     if version < MIN_CLAUDE_VERSION:
         return {**out, "reason": "claude-too-old"}
-    if shadowed(repo):
+    if bundled_hidden(repo):
+        return {**out, "reason": "code-review-hidden"}
+    command: str | None = review_command(repo)
+    if command is None:
         return {**out, "reason": "code-review-shadowed"}
+    out["command"] = command
     target: str = branch or default_branch(repo)
     on_stack: bool | None = stacked(repo, base, target)
     out.update({"default_branch": target, "stacked": on_stack})
@@ -145,7 +199,7 @@ def main() -> int:
     chk = sub.add_parser("check")
     chk.add_argument("--repo", default=".")
     chk.add_argument("--base", required=True, help="the run's base ref, refs/dts2/<stamp>/base")
-    chk.add_argument("--default-branch", default=None, help="default: origin/HEAD, else main")
+    chk.add_argument("--default-branch", default=None, help="default: origin/HEAD, else main or master")
     args = parser.parse_args()
     print(json.dumps(check(Path(args.repo).resolve(), args.base, args.default_branch)))
     return 0

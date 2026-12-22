@@ -163,7 +163,7 @@ Run as `python3 -I "$P/scripts/<x>.py" ...`. Hook-driven and internal scripts ar
 | `skills-check.py` | `<repo>` | `--fix`, `--swap OLD=REF`, `--apply-update NAME=SHA`, `--no-upstream`, `--force-full`, `--son-root`, `--home`, `--plugin-root` | Pre-run check of harness version, marketplaces, companion and keep-list skills, with commit pins and proposal-only updates; the `skills` CLI is pinned (`SKILLS_CLI_VERSION`), a self-upgrade waits while a lane lease is live, and `--son-root` reports version skew. | `run`, `ship` | changed |
 | `upgrade-check.py` | none | `--from-file` (required), `--plugin-json` | Compare the pre-upgrade version with the installed one. | `skills-check.py` (in-process); by hand | |
 | `companion-gate.py` | `check`, `record` | `--repo`, `--skill` (required), `check`: `--base` | Run-count gates for two costly companion skills. | `run` | new |
-| `stack_review.py` | `check` | `--repo`, `--base` (required), `--default-branch` | Ship-checkpoint gate for Claude Code's `/code-review --stack`: runs only with a Claude lead, `claude` 2.1.352 or later, no skill shadowing `/code-review`, and a run stacked on an unmerged branch. | `run` | new |
+| `stack_review.py` | `check` | `--repo`, `--base` (required), `--default-branch` | Ship-checkpoint gate for Claude Code's `/code-review --stack`: runs only with a Claude lead, `claude` 2.1.352 or later, the bundled review skill reachable (`/review` alias when a skill shadows `/code-review`), and a run stacked on an unmerged branch. | `run` | new |
 | `env-detect.py` | none (no flags) | none | Report OS, WSL status, which Claude home is live and which agent CLIs are on PATH. Read-only. | `find-skills`, `machine-prep`; `auditor` agent | |
 
 ### 4.3 Roster, models and council

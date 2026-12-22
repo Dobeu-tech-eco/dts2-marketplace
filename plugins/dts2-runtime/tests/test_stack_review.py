@@ -149,16 +149,86 @@ class StackReviewGate(unittest.TestCase):
         with mock.patch.dict(os.environ, {"DTS2_CLAUDE_BIN": str(self.tmp / "no-such-claude")}):
             self.assertEqual(self.check()["reason"], "claude-version-unknown")
 
-    def test_shadowing_skill_skips(self) -> None:
+    def add_skill(self, base: Path, name: str) -> Path:
+        skill: Path = base / ".claude" / "skills" / name / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text(f"---\nname: {name}\n---\n", encoding="utf-8")
+        return skill
+
+    def test_companion_code_review_falls_back_to_the_review_alias(self) -> None:
+        """First contact installs a code-review companion skill; the bundled skill is then reached as /review."""
         self.stack_run()
         for base in (self.repo, self.home):
             with self.subTest(base=base.name):
-                skill: Path = base / ".claude" / "skills" / "code-review" / "SKILL.md"
-                skill.parent.mkdir(parents=True)
-                skill.write_text("---\nname: code-review\n---\n", encoding="utf-8")
-                self.assertEqual(self.check()["reason"], "code-review-shadowed")
+                skill: Path = self.add_skill(base, "code-review")
+                result: dict[str, Any] = self.check()
+                self.assertTrue(result["run"], result)
+                self.assertEqual(result["command"], "/review --stack")
                 skill.unlink()
                 skill.parent.rmdir()
+
+    def test_both_names_shadowed_skips(self) -> None:
+        self.stack_run()
+        self.add_skill(self.repo, "code-review")
+        self.add_skill(self.home, "review")
+        result: dict[str, Any] = self.check()
+        self.assertFalse(result["run"])
+        self.assertEqual(result["reason"], "code-review-shadowed")
+
+    def test_settings_that_hide_the_bundled_skill_skip(self) -> None:
+        self.stack_run()
+        cases: tuple[tuple[Path, dict[str, Any]], ...] = (
+            (self.home / ".claude" / "settings.json", {"disableBundledSkills": True}),
+            (self.repo / ".claude" / "settings.json", {"skillOverrides": {"code-review": "off"}}),
+            (self.repo / ".claude" / "settings.local.json", {"skillOverrides": {"review": "user-invocable-only"}}),
+        )
+        for path, data in cases:
+            with self.subTest(path=path.name, data=data):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(json.dumps(data), encoding="utf-8")
+                self.assertEqual(self.check()["reason"], "code-review-hidden")
+                path.unlink()
+        visible: Path = self.repo / ".claude" / "settings.json"
+        visible.write_text(json.dumps({"skillOverrides": {"code-review": "name-only"}}), encoding="utf-8")
+        self.assertTrue(self.check()["run"])
+
+    def test_unpushed_commits_on_local_main_are_not_a_stack(self) -> None:
+        git(self.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        commit(self.repo, "local-only.txt")
+        self.flat_run()
+        self.assertEqual(self.check()["reason"], "not-stacked")
+
+    def test_run_from_integration_branch_is_not_a_stack(self) -> None:
+        git(self.repo, "switch", "-q", "-c", "dev")
+        commit(self.repo, "dev.txt")
+        git(self.repo, "update-ref", "refs/remotes/origin/dev", "HEAD")
+        self.flat_run()
+        self.assertEqual(self.check()["reason"], "not-stacked")
+
+    def test_master_default_without_origin_head(self) -> None:
+        git(self.repo, "branch", "-m", "main", "master")
+        self.stack_run()
+        result: dict[str, Any] = self.check()
+        self.assertEqual(result["default_branch"], "master")
+        self.assertTrue(result["run"], result)
+
+    def test_origin_head_names_the_default(self) -> None:
+        git(self.repo, "branch", "-m", "main", "trunk")
+        git(self.repo, "update-ref", "refs/remotes/origin/trunk", "HEAD")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+        self.stack_run()
+        result: dict[str, Any] = self.check()
+        self.assertEqual(result["default_branch"], "trunk")
+        self.assertTrue(result["run"], result)
+
+    def test_uncommitted_run_on_a_stack_still_runs(self) -> None:
+        """With builders sharing the tree, the run's work can be uncommitted; the base still decides."""
+        git(self.repo, "switch", "-q", "-c", "feature-a")
+        commit(self.repo, "b.txt")
+        git(self.repo, "update-ref", BASE_REF, "HEAD")
+        git(self.repo, "switch", "-q", "-c", "dts2/20261222-120000/main")
+        (self.repo / "b.txt").write_text("changed\n", encoding="utf-8")
+        self.assertTrue(self.check()["run"])
 
     def test_missing_base_ref_skips(self) -> None:
         self.flat_run()
