@@ -29,6 +29,7 @@ Use this page when a skill, a plan or a review uses a word you do not recognise.
 | council | Five frontier seats that sit only after three failed autopilot rounds, vote blind, and are decided by the Chairman. | panel, jury, committee |
 | end state | The approved description of done for a project, with numbered sections, kept in `.harness/end-state.md`. | spec, PRD, requirements doc |
 | receipt | The record that closes a run: tests run, merge danger, evidence, verdict, approver, open risks and rollback point. | summary, report, changelog |
+| stack review | Claude Code's `/code-review --stack`, run at the ship checkpoint before the commit when Claude leads and the run builds on another unmerged branch. It reviews the whole stack in one pass. | chain review, stacked review |
 | ledger | An append-only JSON Lines record of checks, decisions or tasks, such as `.harness/runs/<stamp>/ledger.jsonl`. | log, journal, history file |
 | handoff | The resume pointer at `.harness/handoff/latest.md` that the next session reads first. | notes, context dump |
 | roster | The confirmed list of agents and providers a project may use, and the seats each one fills. | team list, model list |
