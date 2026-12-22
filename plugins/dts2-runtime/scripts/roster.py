@@ -778,6 +778,46 @@ def read_only_template(profile: dict[str, Any], role: str) -> list[str]:
         "run it for a role it can do read-only, or set read_only=false with `roster.py rules`")
 
 
+def is_read_only_seat(profile: dict[str, Any], role: str, read_only_rule: bool) -> bool:
+    """True for a seat that only reads and judges: a reviewer, a second opinion, a role the profile lists under
+    `readOnlyRoles`, or any seat whose agent rules say read_only."""
+    covered: set[str] = {base_role(str(r)) for r in profile.get("readOnlyRoles") or []} | {REVIEWER, SECOND_OPINION}
+    return read_only_rule or base_role(role) in covered
+
+
+def blocked_entry(profile: dict[str, Any], model: str | None) -> tuple[str, set[str]] | None:
+    """A `readOnlyBlockedModels` entry as (reason, roles it may still take). The value is the reason string, or
+    {"reason": ..., "allowRoles": [...]} to keep the model off every read-only seat except the roles listed."""
+    value: Any = (profile.get("readOnlyBlockedModels") or {}).get(model) if model else None
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return str(value.get("reason", "")), {base_role(str(r)) for r in value.get("allowRoles") or []}
+    return str(value), set()
+
+
+def check_read_only_model(profile: dict[str, Any], role: str, model: str | None, read_only_rule: bool) -> None:
+    """Refuse a model the profile lists under `readOnlyBlockedModels` for a read-only seat, unless the entry's
+    `allowRoles` names that role. Those seats read untrusted pull request text, so a model with weak prompt-injection
+    resistance must not hold one unless the owner allowed it."""
+    entry: tuple[str, set[str]] | None = blocked_entry(profile, model)
+    if entry is None or base_role(role) in entry[1]:
+        return
+    if is_read_only_seat(profile, role, read_only_rule):
+        raise RosterError(
+            f"model '{model}' is in agent '{profile['name']}' readOnlyBlockedModels and cannot take the read-only seat "
+            f"'{role}': {entry[0]}")
+
+
+def vote_model(profile: dict[str, Any], role: str, tier: str) -> str | None:
+    """The first `voteModels` id for a frontier second-opinion seat (a panel or council vote), else None. A vote that
+    fails on it is re-dispatched with `--model` set to the next id in the list."""
+    models: Any = profile.get("voteModels")
+    if tier != "frontier" or base_role(role) != SECOND_OPINION or not isinstance(models, list):
+        return None
+    return next((m for m in models if isinstance(m, str) and m), None)
+
+
 def with_flags(template: list[str], flags: list[str]) -> list[str]:
     """`flags` placed before the `--` (or the prompt token) that ends the options, else at the end."""
     stops: list[int] = [i for i, part in enumerate(template) if part == "--" or part in PROMPT_TOKENS]
@@ -806,7 +846,8 @@ def resolve_command(
     check_seat_allowed(profile, role, profile["name"])
     rules_root: Path | None = rules_from or workspace
     rules, warnings = launch_rules(profile, rules_root)
-    model: str | None = model_override or profile["models"][tier]
+    model: str | None = model_override or vote_model(profile, role, tier) or profile["models"][tier]
+    check_read_only_model(profile, role, model, rules.get("read_only") is True)
     chosen_effort: str | None = effort or tier_effort(profile, tier)
     template: list[str] = read_only_template(profile, role) if rules.get("read_only") is True else role_template(profile, role)
     argv: list[str] = fill_effort(fill_model(with_flags(template, budget_flags(profile, rules)), model), chosen_effort)

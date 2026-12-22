@@ -29,6 +29,8 @@ from lanes.runstate import status  # noqa: E402
 from lanes.shutdown import shutdown  # noqa: E402
 from lanes.supervisor import finish_son, park, start_record  # noqa: E402
 
+# lanes exports a function named shutdown, which hides the module when Python 3.10 resolves a patch target by name.
+SHUTDOWN_MODULE: Final[Any] = sys.modules["lanes.shutdown"]
 CLI: Final[Path] = SCRIPTS / "lanes.py"
 STAMP: Final[str] = "20261105-7"
 SLEEP_IGNORING_TERM: Final[str] = ("import signal, sys, time, pathlib; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
@@ -404,8 +406,8 @@ class ShutdownTests(Base):
         budget.write_text(json.dumps({"reserved_usd": {"a": 2, "b": 3}}), encoding="utf-8")
         signals: list[tuple[int, int]] = []
 
-        with (patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid == 1234 and not signals),
-              patch("lanes.shutdown.gc_restore", return_value={"restored": True}) as restore):
+        with (patch.object(SHUTDOWN_MODULE, "pid_alive", side_effect=lambda pid: pid == 1234 and not signals),
+              patch.object(SHUTDOWN_MODULE, "gc_restore", return_value={"restored": True}) as restore):
             result = shutdown(self.runs, STAMP, self.repo, signaller=lambda pid, sig: signals.append((pid, sig)))
 
         self.assertFalse(result["ok"])
@@ -445,7 +447,7 @@ class ShutdownTests(Base):
         signals: list[tuple[int, int]] = []
         with (patch("portable.process_start_id", return_value="original-process"), patch("portable.group_of", return_value=1234),
               patch("portable.own_group", return_value=4321),
-              patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid == 1234 and not signals)):
+              patch.object(SHUTDOWN_MODULE, "pid_alive", side_effect=lambda pid: pid == 1234 and not signals)):
             result = shutdown(self.runs, STAMP, self.repo, signaller=lambda pid, sig: signals.append((pid, sig)))
         self.assertEqual(result["lanes"][0]["stopped"], [1234])
         self.assertEqual(signals, [(1234, signal.SIGTERM)])
@@ -460,8 +462,8 @@ class ShutdownTests(Base):
         self.seed("starting", lane="b")
         self.status_file("b").with_name("son.json").write_text('{"pid": 3456, "pgid": 3456}', encoding="utf-8")
         with (patch("portable.process_start_id", return_value="recycled-process"),
-              patch("lanes.shutdown.pid_alive", side_effect=lambda pid: pid in (1234, 3456)),
-              patch("lanes.shutdown.signal_group") as signaller):
+              patch.object(SHUTDOWN_MODULE, "pid_alive", side_effect=lambda pid: pid in (1234, 3456)),
+              patch.object(SHUTDOWN_MODULE, "signal_group") as signaller):
             result = shutdown(self.runs, STAMP, self.repo, signaller=signaller, grace_s=0)
         self.assertEqual([row["stopped"] for row in result["lanes"]], [[], []])
         signaller.assert_not_called()

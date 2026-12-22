@@ -21,6 +21,9 @@ Your seat is execution: you run on the cheapest capable model at the effort your
 4. Run the `quick` command from `.harness/config.yaml` if set, otherwise the narrowest relevant test.
 5. Report: files changed, commands run with results, anything the reviewer should look at, and any `SECRET NEEDED` lines. End the report with the fixed `FLAGS:` block below.
 
+## Blocked environment
+When a sandbox, a permission, a hook or a missing tool stops a step, do not look for another route past it. Finish the parts the block does not touch, then name the block, the exact error and what is left undone as a `SKIPPED` flag.
+
 ## Secrets
 When a required secret (API key, token, credential) is missing, never ask for or print its value, and never read it into your output. Code against the environment variable name with a clear not-configured path (an explicit error or a feature flag, never a crash), and add this line to your report so the run skill can act:
 
