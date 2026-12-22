@@ -7,11 +7,26 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [6.1.2]
+
+_Released 2026-12-21_
+
+### Fixed
+
+- The policy gate and the merge guard read a heredoc fed to a data reader (`cat`, `tee`, `git commit -F -`, `gh pr create --body-file -`, `gh pr create --body "$(cat <<'EOF' … EOF)"`) as text, not as shell lines, so prose that mentions `git push --force`, backticks or an apostrophe no longer trips either hook. A quoted body is dropped; an unquoted body keeps its `$(...)` and backticks, which the shell runs. The body stays judged as commands, as before, when anything on the line could run it or change what the reader is (a shell, an interpreter, `eval`, `source`, `xargs`, `ssh`, a script path, a pipe after the operator, process substitution, a `.git/hooks` or `hooksPath` mention, a function definition, `alias`, `hash`, `enable`, a `PATH=` assignment, an expanded command word) or when any part cannot be read with certainty (an unbalanced quote, a body that never ends, a backslash-continued line in an unquoted body).
+- A double-quoted `$` value of a long gh value-taking flag or `-R` (`--body-file "$F"`, `--title "$T"`, `-R "$R"`, `--json`, …) no longer trips the `--admin` expansion refusal, and a free `$` argument is refused with its own reason instead of the `--admin` text. Field report: routeready, 2026-12-21.
+
+### Security
+
+- New refusals: any unquoted `$` or backtick on a gh command (the shell may split it into `--admin`), a quoted multi-word expansion (`"$@"`, `"${a[@]}"`, `"${!p@}"`), a quoted expansion after a short flag other than `-R`, and a heredoc that can reach a non-shell interpreter or `xargs` on a line naming a policy tool (`heredoc-exec`).
+- Tests: `tests/test_policy_value_expansion.py`, `tests/test_policy_heredoc_values.py`.
+
 ## [6.1.1]
 
 _Released 2026-12-19_
 
 ### Added
+
 - `/dt:setup` has an optional Learn environment step after Personal knowledge (phase file `skills/setup/learn-environment.md`): it offers a notebook MCP server (`notebooklm` by default through notebooklm-mcp-cli, Google's official `gemini-notebook-api`, or `none`), detects an existing registration first, installs only after an explicit yes, never blocks, and never writes a credential. The choice is saved as `learn_env` in `.claude/dts2-harness.local.md` (new template key, default `notebooklm`).
 - `/dt:onboard` lists the Learn environment under "Where to start"; COMMAND-GUIDE.md has the install steps and sources for both servers.
 - `tests/test_text_contracts.py` checks the step, its three options, the `learn_env` key, the explicit-yes rule and the no-credentials rule.
@@ -21,11 +36,13 @@ _Released 2026-12-19_
 _Released 2026-12-18_
 
 ### Changed
+
 - The full harness and the instruction edition now share one version number. The edition's manifest takes its version from the full harness, and its changelog keeps the 6.0.1 and 6.0.0 entries in version order.
 - The marketplace lists only `dt` and points at the full harness (`plugins/dts2-runtime`).
 - The jump from 5.11.3 to 6.1.0 has no breaking change. It only moves the full harness above the edition's old 6.0.x numbers.
 
 ### Added
+
 - `tests/test_marketplace_listing.py` fails when a second plugin is listed, when the listing version is stale, or when any plugin folder carries a higher version than the listing.
 
 ## [5.11.3]
@@ -33,6 +50,7 @@ _Released 2026-12-18_
 _Released 2026-12-18_
 
 ### Fixed
+
 - `unattended.py ensure-run` no longer locks a head session that already runs inside the Claude Code sandbox (T3 Code on macOS) out of its own lanes. The unattended profile used to write `sandbox.allowUnsandboxedCommands: false` into the head's `.claude/settings.local.json`, so once Claude Code reloaded it the head could not run the sandbox probe, `git worktree add` or `gh` outside its sandbox, and `lanes.py preflight` failed. The head block now keeps the sandbox on with `allowUnsandboxedCommands: true`: under `dontAsk`, only commands on the profile's allowlist may retry outside the sandbox, and every other retry is denied. Sons still get the strict block (`allowUnsandboxedCommands: false`) through their own `--settings`, which wins over the local file. `ensure-run` and `apply` replace the exact block 5.11.2 and older wrote and report it under `repaired` (`diff` shows it first); the same block written by hand cannot be told apart and is replaced too, while a block with any other keys is the person's and stays. The trade-off: the head can now run allowlisted commands, including the test runners, outside its sandbox.
 - A probe that fails only because it ran inside another sandbox (macOS `sandbox-exec` exit 71, `sandbox_apply: Operation not permitted`, or a `sandbox_check` on the running process) is now named as such. `ensure-run`, `apply` and lane preflight say the sandbox works, tell the person to run the command outside the session sandbox, change nothing, and never turn the sandbox off, even with the `unsafe_no_sandbox` grant.
 - Lane preflight no longer runs `git ls-remote origin` under the son env. Sons only commit and the head publishes (ruling Q1), and the son env drops the system git config, so on macOS an HTTPS remote that uses the keychain helper failed the check every time. The head's own `git push --dry-run` stays the remote check.
@@ -42,6 +60,7 @@ _Released 2026-12-18_
 _Released 2026-12-12_
 
 ### Added
+
 - `lanes.py spawn` picks each lane's agent from the project roster the way `/dt:run` picks builders, so a `/dt:dpp` batch mixes the configured providers. A lane may pin `agent: <name>`, `--resume` reuses the recorded agent, and `rotate_providers: false` under `dpp:` turns it off. Claude stays the fallback.
 - A non-Claude lane is built from `roster.resolve_command`, checked against the lane's owned files, committed by the head and left at `pr-open` with no son gates run, so the head's verifier signs off first. A usage limit parks the lane `provider-unavailable` and the respawn rotates past that agent.
 - Lane builds read their rules and auth from the head checkout, so an untracked config still applies in a lane worktree; an agent whose `max_tier` is below the lane's tier is skipped or refused; lane commits no longer name the agent; a Claude fallback replaces a stale agent in status.json.
@@ -57,6 +76,7 @@ _Released 2026-12-12_
 _Released 2026-12-11_
 
 ### Fixed
+
 - The release gate no longer counts `requirements-dev.txt` as a shipped runtime change, so Dependabot dev-dependency pull requests pass without a version bump. Every other file under `plugins/dts2-runtime/` still needs one.
 - The hypothesis dev requirement is raised to `>=6.170.27`.
 
@@ -81,6 +101,7 @@ The completeness loop now runs twice and is enforced by code. Nothing breaking f
 _Released 2026-12-11_
 
 ### Fixed
+
 - The lane bootstrap now installs bun projects. `bun.lock` and `bun.lockb` run `bun install --frozen-lockfile`. A `package.json` with no lockfile uses the tool its `packageManager` field names (bun, pnpm or yarn), else `npm install`. Before this, a bun repo matched no installer, so spawn reported `ok: true, installed: false` and every lane worktree started without `node_modules`.
 - The bootstrap installs again whenever `package.json` exists and `node_modules` is missing, even when the lockfile state was already marked as installed. The result carries `installer` and `node_modules`.
 - The bootstrap no longer reports `ok: true` when packages are needed but were not installed. A missing installer binary (for example `installer not found: bun`), an installer that could not start, or a `package.json` with no install and no `node_modules` all return `ok: false`, which spawn logs as a `bootstrap-failed` ledger event. The lane still starts.
@@ -95,6 +116,7 @@ _Released 2026-12-11_
 _Released 2026-12-11_
 
 ### Fixed
+
 - A lane no longer has to expand a shell variable to find its work. In `dontAsk` mode any command that expands a variable is refused, so lanes that looked for their brief through the runs-dir variable stopped without doing anything. The launch prompt now carries the absolute paths of the brief, the lane run dir, the plugin root and the builders dir. The son brief and the son skill text (`son-mode.md`, `son-contract.md`) print absolute paths in place of the runs-dir, builders-dir and plugin-root variables, and tell a lane never to expand one.
 - `lanes.py spawn` now runs the lane bootstrap (`head_publish.bootstrap_lane`: one install per lockfile state, the sanitized `son.env`) in the lane worktree before the son starts, so lane checks no longer fail on a missing `node_modules`. A failed install is logged as a `bootstrap-failed` ledger event and the lane still starts. With a custom run root, `son.env` is written under that root.
 - The scope check compares against `origin/<branch>` when the base it was given or recorded is a bare local branch name such as `main` and the remote branch exists, so a stale local `main` no longer flags files that other merged PRs changed. Full refs, remote refs and commit ids are used as given.
@@ -104,9 +126,11 @@ _Released 2026-12-11_
 _Released 2026-12-11_
 
 ### Added
+
 - Five T3 Code agents join the roster as profiles: `factory-droid` (`droid exec`), `mistral-vibe` (`vibe --prompt`), `kiro` (`kiro-cli chat --no-interactive`), `pi` (`pi --print`) and `fx` (`fx ask`). Each is detected by its installed CLI; a missing CLI is unavailable and never blocks a run. All five are unverified (written from public docs, never run), have null model ids, and cannot lead or sign off. `roster.py t3` maps every T3 Code agent id to its dt profiles, and `docs/RUNTIMES.md` lists the mapping.
 
 ### Fixed
+
 - `lanes.py plan` accepts a draft written as a bare JSON array of lanes (it is read as `{"lanes": [...]}`), and a lane whose `"ids"` is a flat list (`"ids": ["0122"]`, read as one group). Any other `"ids"` type, or a draft that is neither shape, now ends in a clear error that names the lane and the expected shape instead of a traceback. The dpp skill shows an example draft with `"ids": {"migration": ["0122"]}`.
 - A lane started by `lanes.py spawn` can now run its own harness commands. The allowed rules cover `python3 -I "${CLAUDE_PLUGIN_ROOT}/scripts/..."` in every spelling (`$CLAUDE_PLUGIN_ROOT`, quoted, absolute), so heartbeat, transition and status no longer end in `denied: Bash`. The deny list still wins, and now also matches `lanes.py` head commands with flags between the script and the command word.
 - Lanes may run `pwd`, `ls`, `cat`, `echo`, `git rev-parse` and an environment read of one non-secret variable. A chain is allowed only when every part is. The son hook refuses an output redirect that leaves the lane's tree, a bare environment dump and a substitution that hides another command.
@@ -119,6 +143,7 @@ _Released 2026-12-11_
 _Released 2026-12-10_
 
 ### Fixed
+
 - Turning the sandbox off now needs the person's consent. When the probe fails, `unattended.py` (`apply --prepare-sandbox` and `ensure-run`) and lane preflight relax the profile only if the standing `unsafe_no_sandbox` approval keyed `sandbox-fallback` is in the repo's `.claude/settings.local.json` (`{"dts2_approvals": {"unsafe_no_sandbox": ["sandbox-fallback"]}}`; only the person writes it). Without it nothing is written: the strict block stays, no `.harness/sandbox-fallback.json` record is made, `ensure-run` and `apply` exit 1 and lane preflight fails, each printing the probe reason and that setting. Native Windows is unchanged, and a passing probe restores the strict block as before.
 
 ## [5.10.11]
@@ -126,6 +151,7 @@ _Released 2026-12-10_
 _Released 2026-12-10_
 
 ### Fixed
+
 - When the OS sandbox probe fails, the unattended profile now turns the sandbox OFF (`sandbox.enabled: false`, with `failIfUnavailable: false` and `allowUnsandboxedCommands: true`). The 5.10.10 relaxed block kept `enabled: true`, so Claude Code still tried to start the sandbox for every Bash command and they all died on a confined Linux seat. The banner and warning now say the sandbox was turned off. A 5.10.10 relaxed block that has a `.harness/sandbox-fallback.json` entry is still restored on a passing probe and rewritten to `enabled: false` on a failing one; a sandbox block you wrote yourself (with no record entry), including your own `enabled: false`, is left alone.
 - Lane preflight (`lanes.py preflight`) used to delete the unattended sandbox block when the probe failed. It now writes the same relaxed block and records it in `.harness/sandbox-fallback.json`, only in the project and local settings files whose block is the strict template block or an already recorded relaxed block. A later passing preflight probes again and restores the strict block.
 - The command guards no longer deny a read-only command that only names `merge` or `push` inside a quoted argument as "could not be parsed". Shell lines were split on `|`, `;` and `&` even inside quotes, so `grep "^budget:\|^merge:" file | head` left an unbalanced quote. Lines are now split outside quotes only; a command with a genuinely unbalanced quote that names `push` or `merge` is still denied.
@@ -135,6 +161,7 @@ _Released 2026-12-10_
 _Released 2026-12-07_
 
 ### Fixed
+
 - `doctor.py --prepare-sandbox` (and so `unattended.py apply --prepare-sandbox` and the run entry) now starts a real sandboxed process instead of only checking that `bwrap` and `socat` exist. On a confined Linux seat where the nested user namespace is blocked, the strict unattended profile used to make every Bash command fail.
 - When the probe fails, the unattended profile is written with `failIfUnavailable: false` and `allowUnsandboxedCommands: true` (over a strict block an earlier apply wrote), a loud `WARNING: OS SANDBOX RELAXED` banner is printed, and `.harness/sandbox-fallback.json` records why. The strict block returns the next time a probe passes.
 
@@ -217,6 +244,7 @@ Hooks now install where Antigravity and Muse read them, and Muse blocks the call
 ### Upgrade note
 
 If you installed hooks for Antigravity or Muse before this release, delete the old files by hand: `.agent/hooks.json`, `~/.gemini/antigravity/hooks.json` and `~/.muse/hooks.json`.
+
 ## [5.10.2]
 
 _Released 2026-11-26_

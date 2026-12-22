@@ -179,9 +179,53 @@ def split_segments(command: str) -> list[str]:
     return parts
 
 
+class Words(list):  # type: ignore[type-arg]
+    """The words of one simple command; `split` is True when its text holds an unquoted `$` or backtick, which the shell
+    splits into any number of words (so it can add a flag)."""
+
+    def __init__(self, words: list[str], split: bool) -> None:
+        super().__init__(words)
+        self.split: bool = split
+
+
+def unquoted_expansion(part: str) -> bool:
+    """True when `part` holds a `$` or backtick outside double quotes (single-quoted ones are already masked). An expansion
+    inside double quotes stays one word; one outside is split by the shell. `$(...)` nested inside double quotes is skipped."""
+    depth: int = 0  # open `$(` inside double quotes
+    quote: bool = False
+    i: int = 0
+    while i < len(part):
+        c: str = part[i]
+        if c == "\\":
+            i += 2
+            continue
+        if depth:
+            depth += {"(": 1, ")": -1}.get(c, 0)
+        elif quote:
+            if c == '"':
+                quote = False
+            elif part.startswith("$(", i):
+                depth, i = 1, i + 2
+                continue
+            elif c == "`":
+                close: int = part.find("`", i + 1)
+                i = len(part) if close < 0 else close + 1
+                continue
+        elif c == '"':
+            quote = True
+        elif c == "'":
+            close = part.find("'", i + 1)
+            i = len(part) if close < 0 else close + 1
+            continue
+        elif c in "$`":
+            return True
+        i += 1
+    return False
+
+
 def expand(command: str, depth: int = 0) -> list[list[str]]:
     """Every simple command the line can run, as raw words with wrappers still in place and again unwrapped, descending into
-    `$(...)`, backticks, `eval`, `bash -c` and quoted multi-word arguments of other commands."""
+    `$(...)`, backticks, `eval`, `bash -c` and quoted multi-word arguments of other commands. Each is a `Words`."""
     found: list[list[str]] = []
     if depth > MAX_DEPTH:
         return found
@@ -196,14 +240,20 @@ def expand(command: str, depth: int = 0) -> list[list[str]]:
         words = guard.strip_reserved(words)
         if not words:
             continue
-        found.append(words)
+        split: bool = unquoted_expansion(guard.cleaned(part))
+        found.append(Words(words, split))
         found += nested([guard.unmask_literals(w) for w in words], depth)
         for valued in (True, False):
             inner_words: list[str] = unwrap_runner(peel(words, valued))
             if inner_words and inner_words != words:
-                found.append(inner_words)
+                found.append(Words(inner_words, split))
                 found += nested([guard.unmask_literals(w) for w in inner_words], depth)
     return found
+
+
+def command_lines(command: str) -> list[list[str]]:
+    """`expand` of the line the gates judge: a data heredoc's body is text, not commands (see `guard.heredoc_view`)."""
+    return expand(guard.heredoc_view(command).text)
 
 
 def nested(words: list[str], depth: int) -> list[list[str]]:
@@ -285,9 +335,22 @@ def rule_matches(rule: dict[str, Any], words: list[str]) -> bool:
     return bool(rule.get("plus_refspec")) and any(p.startswith("+") and len(p) > 1 for p in positionals[1:])
 
 
+# gh flags that take a value in every gh sub-command that has them (pflag reads the next word as the value even when it starts
+# with `-`): long forms and the global -R only. Short forms are left out because their meaning changes per sub-command (`-s`
+# is a boolean in `gh pr merge`), and `--commit` because it takes an optional value in `gh browse`. A flag not listed keeps
+# main's fail-closed refusal.
+GH_VALUE_FLAGS: Final[frozenset[str]] = frozenset({
+    "-R", "--body", "--body-file", "--title", "--repo", "--base", "--head", "--json", "--jq", "--template", "--label",
+    "--assignee", "--reviewer", "--milestone", "--project", "--search", "--limit", "--state", "--author", "--branch",
+    "--workflow", "--ref", "--hostname", "--subject", "--match-head-commit", "--job", "--attempt",
+})
+
+
 def expansion_hides_flags(rule: dict[str, Any], words: list[str]) -> bool:
     """A flag-checked rule for a command whose arguments hold a `$` cannot be judged; refuse it (fail closed). A rule with a
-    `sub` only judges commands that run that sub-command; a flag-only rule judges every command of its tool."""
+    `sub` only judges commands that run that sub-command; a flag-only rule judges every command of its tool. For gh, a
+    double-quoted expansion that is the value of a value-taking flag is one word gh reads as that value, so it passes; any
+    unquoted expansion on a gh command is refused, because the shell may split it into extra words such as `--admin`."""
     view = tool_view(words)
     if view is None or view[0] not in rule.get("cmd", []) or not (rule.get("flags") or rule.get("short_flags")):
         return False
@@ -295,11 +358,43 @@ def expansion_hides_flags(rule: dict[str, Any], words: list[str]) -> bool:
     skip: int = len(rule["sub"]) if rule.get("sub") else 0
     if skip and not has_sequence(positionals, rule["sub"], sub_slack(words)):
         return False
+    if view[0] == "gh":
+        unwrapped: list[str] = unwrap_runner(words)
+        expanded: list[str] = [w for w in unwrapped[1:] if "$" in w or "`" in w]
+        if expanded and getattr(words, "split", True):
+            return True
+        if any("@" in w.split("$", 1)[-1] for w in expanded if "$" in w):
+            return True  # "$@", "${a[@]}", "${!p@}" expand to many words even inside double quotes
+        positionals, flags = gh_free_words(guard.gh_words(unwrapped)[0])
     return any(arg.startswith(("$", "`")) for arg in positionals[skip:]) or any("$" in flag or "`" in flag for flag in flags)
 
 
+def gh_free_words(rest: list[str]) -> tuple[list[str], list[str]]:
+    """(positionals, flag names) of a gh command with the value of each long value-taking flag dropped: gh never reads
+    `--body-file "$F"`'s value as a flag, so an expansion there cannot hide one (`--title="$T"` keeps only `--title`)."""
+    positionals: list[str] = []
+    flags: list[str] = []
+    i: int = 0
+    while i < len(rest):
+        word: str = rest[i]
+        if word.startswith("-"):
+            name: str = word.split("=", 1)[0]
+            flags.append(name if name in GH_VALUE_FLAGS else word)
+            i += 2 if name in GH_VALUE_FLAGS and "=" not in word else 1
+            continue
+        positionals.append(word)
+        i += 1
+    return positionals, flags
+
+
 def deny_reason(policy: dict[str, Any], command: str) -> str | None:
-    """The first `deny` rule the command breaks, as `<id>: <reason>`."""
+    """The first `deny` rule the command breaks, as `<id>: <reason>`. A heredoc that may reach an interpreter (python, node,
+    xargs ...) on a line naming a policy tool is refused first: the gate cannot read that language."""
+    docs: guard.Heredocs = guard.heredoc_view(command)
+    if docs.interpreter_fed and names_policy_word(command):
+        return ("heredoc-exec: a heredoc on this line can reach an interpreter the gate cannot read, and the line names a "
+                "policy tool; write the script to a file and run its commands directly")
+    command = docs.text
     lines: list[list[str]] = expand(command)
     for words in lines:
         if bare_env(words):
@@ -309,17 +404,24 @@ def deny_reason(policy: dict[str, Any], command: str) -> str | None:
         if rule.get("bare_cmd"):
             continue
         for words in lines:
-            if rule_matches(rule, words) or expansion_hides_flags(rule, words):
+            if rule_matches(rule, words):
                 return f"{rule['id']}: {rule['reason']}"
+            if expansion_hides_flags(rule, words):
+                return (f"{rule['id']}: an argument comes from a shell expansion, so the gate cannot rule out "
+                        f"{', '.join(rule.get('flags', []))}; write that argument literally")
     return hidden_command_denial(policy, command, lines)
 
 
 def hidden_command_denial(policy: dict[str, Any], command: str, lines: list[list[str]]) -> str | None:
     """The command word comes from an expansion on a line that names a policy tool: the gate cannot see what runs."""
-    named: bool = any(re.search(rf"\b{word}\b", command, re.I) for word in (*(POLICY_TOOLS - {"env"}), *HIDDEN_WORDS))
-    if named and any(words[0].startswith(("$", "`")) for words in lines):
+    if names_policy_word(command) and any(words[0].startswith(("$", "`")) for words in lines):
         return "hidden-command: the command word comes from a shell expansion on a line naming a policy tool"
     return None
+
+
+def names_policy_word(command: str) -> bool:
+    """True when the text names a policy tool or a hidden word (push, merge, deploy, publish, secret)."""
+    return any(re.search(rf"\b{word}\b", command, re.I) for word in (*(POLICY_TOOLS - {"env"}), *HIDDEN_WORDS))
 
 
 def pr_key(args: list[str]) -> str | None:
@@ -503,7 +605,7 @@ def approval_keys(rule: dict[str, Any], words: list[str], view: tuple[str, list[
 
 
 def approval_denial(policy: dict[str, Any], command: str, cwd: Path) -> str | None:
-    for words in expand(command):
+    for words in command_lines(command):
         reason: str | None = approval_reason(policy, words, cwd)
         if reason is not None:
             return reason
@@ -514,7 +616,7 @@ def scanner_denial(policy: dict[str, Any], command: str) -> str | None:
     if not secret_scan_red():
         return None
     for rule in policy.get("scanner_required", []):
-        for words in expand(command):
+        for words in command_lines(command):
             view = tool_view(words)
             if view is None or not rule_matches({**rule, "flags": [], "short_flags": []}, words):
                 continue
@@ -624,7 +726,7 @@ def agent_denial(payload: dict[str, Any], cwd: Path, policy: dict[str, Any], age
     if not rules:
         return None
     command: str = guard.command_of(payload)
-    lines: list[list[str]] = expand(command) if payload.get("tool_name") == "Bash" else []
+    lines: list[list[str]] = command_lines(command) if payload.get("tool_name") == "Bash" else []
     if rules.get("read_only") is True and payload.get("tool_name") in WRITE_TOOLS:
         return f"agent-rules: {agent} is read-only and may not use {payload['tool_name']}"
     for task in call_classes(payload, policy, lines, cwd):
