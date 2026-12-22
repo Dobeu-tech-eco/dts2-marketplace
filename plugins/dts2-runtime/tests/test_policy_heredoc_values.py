@@ -125,6 +125,10 @@ class StillRefused(unittest.TestCase):
             "source /dev/stdin <<'EOF'\ngit push -f\nEOF",
             "ssh host <<'EOF'\ngit push --force\nEOF",
             "tee run.sh <<'EOF' >/dev/null && bash run.sh\ngit push -f\nEOF",
+            "cat <<'EOF' > >(bash)\ngit push --force\nEOF",               # process substitution hides bash
+            "tee >(sh) <<'EOF'\ngit push --force\nEOF",
+            "cat > .git/hooks/pre-push <<'EOF'\ngit push --force origin main\nEOF\ngit push",
+            "git -c core.hooksPath=h commit -F - <<'EOF'\ngit push --force\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(denied(command))

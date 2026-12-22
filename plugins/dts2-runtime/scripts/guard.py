@@ -454,6 +454,9 @@ HEREDOC_INTERPRETERS: Final[frozenset[str]] = frozenset({
     "osascript", "awk", "gawk", "mawk", "sed", "Rscript", "tclsh", "expect", "irb", "xargs", "parallel"})
 HEREDOC_EXECUTORS: Final[frozenset[str]] = SHELLS | HEREDOC_INTERPRETERS | frozenset({
     "eval", "source", ".", "exec", "ssh", "su", "doas", "make", "npx", "pnpx", "bunx", "watch", "script"})
+# Outside the bodies, a process substitution (`> >(bash)`, `<(...)`) can hand a body to a program the tokenizer reports only as a
+# redirect target, and a hook path can be written now and run by a later git command on the same line.
+HEREDOC_RUNS_LATER: Final[re.Pattern[str]] = re.compile(r"[<>]\(|\.git[/\\]+hooks|hookspath", re.I)
 SCRIPT_SUFFIXES: Final[tuple[str, ...]] = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".pl", ".rb", ".php")
 
 
@@ -693,7 +696,7 @@ def heredoc_view(command: str) -> Heredocs:
     bodies: tuple[str, ...] = tuple(command[doc["body_start"]:doc["body_end"]] for doc in docs)
     names: tuple[str, ...] = tuple(name for name, _ in receivers)
     data: bool = all(ok for _, ok in receivers) and not any(doc["piped"] for doc in docs) \
-        and not any(h in HEREDOC_EXECUTORS or h == "./script" for h in heads)
+        and not any(h in HEREDOC_EXECUTORS or h == "./script" for h in heads) and not HEREDOC_RUNS_LATER.search(outside)
     if not data:
         return Heredocs(command, False, bodies, names, heads)
     return Heredocs(outside + "".join("\n" + run for run in runs), True, bodies, names, heads)
