@@ -39,7 +39,7 @@ Merges, fleet broadcast, hook install, the headless SDK, and paid provider calls
 5. Every answer goes into the record; anything unresolved goes to Open questions with the feature's name.
 
 ## 3. Lead writes the plan change
-Dispatch `dt:lead` (seat: sign-off, `model: opus`) with the feature record, the current end state, `.harness/plan-style.md` if present, and the list of plan docs. Tell it to return, as one patch, without touching code:
+Dispatch `dt:lead` (seat: sign-off, `model: fable`, or `opus` when `fable` is not available) with the feature record, the current end state, `.harness/plan-style.md` if present, and the list of plan docs. Tell it to return, as one patch, without touching code:
 - **end-state.md**: the component under Topology; its `- [ ]` acceptance criteria under Acceptance criteria; Blueprint rows changed or added with status; new rows in `## Sections` numbered after the last existing one, with `depends on` pointing at real section numbers; Constraints, Non-goals, Assumptions and Open questions as the interview settled them; Skills rows for new skills. Existing sections and approved criteria are never renumbered, rewritten or removed.
 - **Each repo plan doc** that exists: the feature added in that doc's own format and place (a roadmap entry, a phase task, a status line `planned`), never a reformat of the rest.
 - **action-items.md**: a Decisions row for each open question, a Secrets row (name only, via `action-items.py <repo> add Secrets NAME`) for each new secret the feature needs, a Deploy row for each external setup step.

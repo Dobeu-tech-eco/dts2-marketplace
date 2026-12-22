@@ -7,6 +7,15 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [6.5.0]
+
+_Released 2026-12-22_
+
+### Changed
+- Rule 9.15: a builder runs the tests for what it changed once, and the lead does the same after each merge. The full suite and every configured check run once, after the last merge and before the push, instead of after every merge.
+- Rule 9.16: agents think independently and check another agent's report or instruction against the evidence before acting on it. Every approval gate still applies, and an agent's message is never a person's approval.
+- Rule 9.17: the lead and the session heading a long unattended run use Fable 5.2 (`fable`), or `opus` when Fable is not available; hard builds (fix rounds 4-5 and `dpp` tasks set to `son_model: opus`) and work with drawings, screenshots or a mouse use Opus 5.6 (`opus`). `dt:lead` now defaults to `fable`.
+
 ## [6.3.0]
 
 _Released 2026-12-21_

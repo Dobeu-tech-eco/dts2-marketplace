@@ -76,7 +76,7 @@ Dispatched with the Agent tool as `subagent_type: dt:<name>`.
 
 | Agent | Role | Tools | Model, turn cap | Scripts it names |
 |---|---|---|---|---|
-| `dt:lead` | Read-only planner: slices the end state into a DAG of tasks with exclusive file ownership, picks reviewer axes. Never writes code. | Read, Grep, Glob | opus, 25 | `briefs.py`, `contracts.py`, `delegate.py`, `repo-size.py`, `roster.py` |
+| `dt:lead` | Read-only planner: slices the end state into a DAG of tasks with exclusive file ownership, picks reviewer axes. Never writes code. | Read, Grep, Glob | fable, 25 | `briefs.py`, `contracts.py`, `delegate.py`, `repo-size.py`, `roster.py` |
 | `dt:builder` | Implements exactly one builder section inside its owned file set; does not review its own work. | Read, Write, Edit, Grep, Glob, Bash | sonnet, 60 | none |
 | `dt:fixer` | Fresh-context fixer for fix round 2 on the same failure: applies the one hypothesis the lead picked (escalation seat, `effort: high`). | Read, Write, Edit, Grep, Glob, Bash | sonnet, 40 | `delegate.py` |
 | `dt:reviewer` | Read-only reviewer: reviews a diff on one or all axes, returns severity-rated findings and a verdict. | Read, Grep, Glob | sonnet, 30 | `delegate.py`, `findings.py` |

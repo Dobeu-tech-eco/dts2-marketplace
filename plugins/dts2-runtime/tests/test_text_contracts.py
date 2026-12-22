@@ -47,7 +47,7 @@ class LeadAgentTests(TextContractMixin):
     PATH: Final[Path] = AGENTS / "lead.md"
 
     def test_model_and_complexity_line(self) -> None:
-        self.assert_contains(self.PATH, ["\nmodel: opus\n", "complexity: <mechanical|normal|design>"])
+        self.assert_contains(self.PATH, ["\nmodel: fable\n", "complexity: <mechanical|normal|design>"])
 
     def test_required_phrases(self) -> None:
         self.assert_contains(self.PATH, [
@@ -283,7 +283,7 @@ class RunSkillContracts(TextContractMixin):
 
 
 class ReleaseContract(unittest.TestCase):
-    VERSION: Final[str] = "6.3.0"
+    VERSION: Final[str] = "6.5.0"
     SKILL_COUNT: Final[int] = 29
     AGENT_COUNT: Final[int] = 8
     REPO_ROOT: Final[Path] = PLUGIN_ROOT.parent.parent
