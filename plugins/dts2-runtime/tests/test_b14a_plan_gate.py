@@ -84,9 +84,11 @@ class PlanGateTests(unittest.TestCase):
         self.assertIn("Builder 2", proc.stdout)
 
     def test_frontier_builder_fails(self) -> None:
-        proc = run_gate(GOOD.replace("### Builder 1 (claude)", "### Builder 1 (claude, model: opus)"))
-        self.assertEqual(proc.returncode, 1)
-        self.assertIn("frontier", proc.stdout)
+        for model in ("opus", "fable"):
+            with self.subTest(model=model):
+                proc = run_gate(GOOD.replace("### Builder 1 (claude)", f"### Builder 1 (claude, model: {model})"))
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("frontier", proc.stdout)
 
     def test_task_that_serves_nothing_fails(self) -> None:
         for bad in ("", "serves: | ", "serves: none | ", "serves: TBD | ", "serves: - | ", "serves: n/a | "):

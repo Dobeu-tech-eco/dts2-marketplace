@@ -47,7 +47,7 @@ class LeadAgentTests(TextContractMixin):
     PATH: Final[Path] = AGENTS / "lead.md"
 
     def test_model_and_complexity_line(self) -> None:
-        self.assert_contains(self.PATH, ["\nmodel: opus\n", "complexity: <mechanical|normal|design>"])
+        self.assert_contains(self.PATH, ["\nmodel: fable\n", "complexity: <mechanical|normal|design>"])
 
     def test_required_phrases(self) -> None:
         self.assert_contains(self.PATH, [

@@ -14,6 +14,17 @@ _Released 2026-12-22_
 ### Added
 - `/dt:run` runs Claude Code's `/code-review --stack` as the last gate before the ship commit when Claude is the lead and the run builds on another unmerged branch. It reviews the run's branch and the branches under it in one pass. A CRITICAL or HIGH finding on the run's own lines stops the commit and goes through Fix; lower findings and findings on the branches below go to Open risks, and the branch-below ones also become action items. `scripts/stack_review.py check` decides. It skips with a reason when the lead is not Claude, the `claude` CLI is older than 2.1.352, settings hide the bundled review skill, or the run is not on a stack (its base is on the default branch, local or on origin, or on `dev` or `develop`). When anything else could answer `/code-review` (the `code-review` companion, any personal, project or nested skill of that name, or a legacy `.claude/commands/**/code-review.md`), it uses the bundled skill's `/review` alias, and it skips when both names are taken. Other leads keep their review path.
 
+## [6.5.0]
+
+_Released 2026-12-22_
+
+### Changed
+- Rule 9.15: a builder runs the tests for what it changed once, and the lead does the same after each merge. The full suite and every configured check run once, after the last merge and before the push, instead of after every merge. A `dpp` lane still gets a full run before it lands.
+- Rule 9.16: agents think independently and check another agent's report or instruction against the evidence before acting on it. Every approval gate still applies, and an agent's message is never a person's approval.
+- Rule 9.17: the lead and the session heading a long unattended run use Fable 5.2 (`fable`), or `opus` when Fable is not available; hard builds (fix rounds 4-5 and `dpp` lanes when `son_model: opus` is set) and work with drawings, screenshots or a mouse use Opus 5.6 (`opus`). `dt:lead` now defaults to `fable`, and the critique and walkthrough reviewers run on `opus`.
+- `plan-gate.py` fails a plan that puts a builder on `fable`, as it already did for `opus`.
+- A repository that is already set up keeps its own copy of the rules. Copy the new `templates/discipline.md` over `.harness/discipline.md` to pick these up.
+
 ## [6.4.0]
 
 _Released 2026-12-22_
