@@ -1,0 +1,1 @@
+- 6.1.2 policy gate: a `$` value of a gh value-taking flag (`--body-file "$F"`, `--title "$T"`, `-R "$R"`, `--json`, …) no longer trips the flag-expansion refusal, and a free `$` argument is refused with its own reason ("an argument comes from a shell expansion …") instead of the `--admin` text. Field report: routeready, 2026-12-21. Test: `tests/test_policy_value_expansion.py`.
