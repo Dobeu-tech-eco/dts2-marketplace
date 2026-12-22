@@ -440,6 +440,265 @@ def unparsable(command: str, depth: int) -> bool:
     return False
 
 
+# Heredocs. A heredoc body is input to its command, not shell lines. The gates only treat it as text when that command is a
+# known data reader (below), nothing on the line could run the body (a shell, an interpreter, eval, source, xargs, ssh, a
+# script path, a pipe after the operator), and every operator on the line parses; otherwise the line is judged as written.
+HEREDOC_DATA_HEADS: Final[frozenset[str]] = frozenset({"cat", "tee", "grep", "egrep", "fgrep", "rg", "wc", "head", "tail", "sort",
+                                                       "uniq", "jq", "base64", "tr", "cut", "diff", "column", "less", "more"})
+HEREDOC_GIT_SUBS: Final[frozenset[str]] = frozenset({"commit", "apply", "am", "hash-object", "notes", "tag"})
+HEREDOC_GH_SUBS: Final[frozenset[tuple[str, ...]]] = frozenset({
+    ("pr", "create"), ("pr", "edit"), ("pr", "comment"), ("pr", "review"), ("pr", "merge"), ("issue", "create"),
+    ("issue", "edit"), ("issue", "comment"), ("release", "create"), ("release", "edit"), ("api",)})
+HEREDOC_INTERPRETERS: Final[frozenset[str]] = frozenset({
+    "python", "python3", "python2", "py", "node", "nodejs", "deno", "bun", "perl", "ruby", "php", "lua", "pwsh", "powershell",
+    "osascript", "awk", "gawk", "mawk", "sed", "Rscript", "tclsh", "expect", "irb", "xargs", "parallel"})
+HEREDOC_EXECUTORS: Final[frozenset[str]] = SHELLS | HEREDOC_INTERPRETERS | frozenset({
+    "eval", "source", ".", "exec", "ssh", "su", "doas", "make", "npx", "pnpx", "bunx", "watch", "script"})
+SCRIPT_SUFFIXES: Final[tuple[str, ...]] = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".pl", ".rb", ".php")
+
+
+class Heredocs:
+    """What a line's heredocs mean for the gates. `text` is the line to judge: with every body and delimiter line removed when
+    all bodies are data (`stripped`), plus each `$(...)` / backtick of an unquoted body as a line of its own (the shell runs
+    those); otherwise the line as written. `bodies` are the body texts, `receivers` the command names fed by them and `heads`
+    every command name on the line outside the bodies (wrappers such as xargs included)."""
+
+    def __init__(self, text: str, stripped: bool = False, bodies: tuple[str, ...] = (), receivers: tuple[str, ...] = (),
+                 heads: frozenset[str] = frozenset()) -> None:
+        self.text, self.stripped, self.bodies, self.receivers, self.heads = text, stripped, bodies, receivers, heads
+
+    @property
+    def interpreter_fed(self) -> bool:
+        """True when a body may reach a non-shell interpreter (or xargs), whose language the gates cannot parse."""
+        return bool(self.bodies) and bool((set(self.receivers) | self.heads) & HEREDOC_INTERPRETERS)
+
+
+def heredoc_operator(text: str, i: int) -> tuple[str, bool, bool, int] | None:
+    """(delimiter, quoted, strip_tabs, end) of the `<<` operator at `i`; None when its delimiter is missing or unbalanced."""
+    j: int = i + 2
+    strip_tabs: bool = text.startswith("-", j)
+    j += strip_tabs
+    while j < len(text) and text[j] in " \t":
+        j += 1
+    chars: list[str] = []
+    quoted: bool = False
+    while j < len(text) and text[j] not in " \t\n;|&<>()":
+        if text[j] in "'\"":
+            close: int = text.find(text[j], j + 1)
+            if close < 0:
+                return None
+            chars.append(text[j + 1:close])
+            quoted, j = True, close + 1
+        elif text[j] == "\\":
+            chars.append(text[j + 1:j + 2])
+            quoted, j = True, j + 2
+        else:
+            chars.append(text[j])
+            j += 1
+    delimiter: str = "".join(chars)
+    return (delimiter, quoted, strip_tabs, j) if delimiter and "\n" not in delimiter else None
+
+
+def read_bodies(text: str, pos: int, pending: list[dict[str, Any]]) -> int | None:
+    """Fill each pending heredoc's body span, reading lines from `pos`; the position after the last delimiter line, or None
+    when a delimiter line never comes."""
+    for doc in pending:
+        doc["body_start"] = pos
+        while True:
+            if pos >= len(text):
+                return None
+            newline: int = text.find("\n", pos)
+            end: int = len(text) if newline < 0 else newline
+            line: str = text[pos:end]
+            if (line.lstrip("\t") if doc["strip_tabs"] else line) == doc["delimiter"]:
+                doc["body_end"], doc["end"] = pos, end
+                pos = end
+                break
+            if newline < 0:
+                return None
+            pos = end + 1
+    return pos
+
+
+def scan_heredocs(text: str) -> list[dict[str, Any]] | None:
+    """Every heredoc of a line with its receiver text and body span, read the way the shell reads it: quotes, `$'...'`,
+    comments, `$(...)`, backticks and arithmetic `((...))` are tracked, so a `<<` there is not an operator. None when any part
+    cannot be read with certainty (an unbalanced quote or delimiter, a body that never ends, a newline inside quotes)."""
+    found: list[dict[str, Any]] = []
+    pending: list[dict[str, Any]] = []
+    stack: list[str] = []  # "'", '"', "(" (substitution or subshell), "`", "A"/"a" (arithmetic and its inner parens)
+    starts: list[int] = [0]  # where the current simple command begins, per command context
+    i: int = 0
+    while i < len(text):
+        c: str = text[i]
+        top: str = stack[-1] if stack else ""
+        if top == "'":
+            if c == "\n" and pending:
+                return None
+            stack.pop() if c == "'" else None
+            i += 1
+            continue
+        if c == "\\":
+            i += 2
+            continue
+        if top == '"':
+            if c == "\n" and pending:
+                return None
+            if c == '"':
+                stack.pop()
+            elif text.startswith("$((", i):
+                stack.append("A")
+                i += 3
+                continue
+            elif text.startswith("$(", i):
+                stack.append("(")
+                starts.append(i + 2)
+                i += 2
+                continue
+            elif c == "`":
+                stack.append("`")
+                starts.append(i + 1)
+            i += 1
+            continue
+        if top in ("A", "a"):
+            if c == "\n" and pending:
+                return None
+            if c == "(":
+                stack.append("a")
+            elif c == ")" and top == "a":
+                stack.pop()
+            elif text.startswith("))", i):
+                stack.pop()
+                i += 2
+                continue
+            i += 1
+            continue
+        if text.startswith("$'", i):
+            k: int = i + 2
+            while k < len(text) and text[k] != "'":
+                k += 2 if text[k] == "\\" else 1
+            if k >= len(text):
+                return None
+            i = k + 1
+            continue
+        if c in "'\"":
+            stack.append(c)
+        elif c == "#" and (i == 0 or text[i - 1] in " \t\n;|&("):
+            newline: int = text.find("\n", i)
+            i = len(text) if newline < 0 else newline
+            continue
+        elif text.startswith("$((", i) or (text.startswith("((", i) and not text[starts[-1]:i].strip()):
+            stack.append("A")
+            i += 3 if c == "$" else 2
+            continue
+        elif text.startswith("$(", i) or c == "(":
+            stack.append("(")
+            i += 2 if c == "$" else 1
+            starts.append(i)
+            continue
+        elif c == ")" and top == "(":
+            stack.pop()
+            starts.pop()
+        elif c == "`":
+            if top == "`":
+                stack.pop()
+                starts.pop()
+            else:
+                stack.append("`")
+                starts.append(i + 1)
+        elif text.startswith("<<", i) and not text.startswith("<<<", i):
+            operator = heredoc_operator(text, i)
+            if operator is None:
+                return None
+            delimiter, quoted, strip_tabs, end = operator
+            pending.append({"receiver": text[starts[-1]:i], "delimiter": delimiter, "quoted": quoted, "strip_tabs": strip_tabs,
+                            "piped": False})
+            i = end
+            continue
+        elif c == "|" and not text.startswith("||", i) and text[i - 1:i] != "|":
+            for doc in pending:
+                doc["piped"] = True
+            starts[-1] = i + 1
+        elif c in ";&|" and not (c == "&" and (text[i - 1:i] in ("<", ">") or text.startswith(">", i + 1))):
+            starts[-1] = i + 1
+        elif c == "\n":
+            if pending:
+                after: int | None = read_bodies(text, i + 1, pending)
+                if after is None:
+                    return None
+                found += pending
+                pending = []
+                i = after
+                starts[-1] = i
+                continue
+            starts[-1] = i + 1
+        i += 1
+    return None if pending or stack else found
+
+
+def heredoc_receiver(receiver: str) -> tuple[str, bool]:
+    """(the command name a heredoc feeds, whether it only reads the body as data). xargs in front turns the body into
+    arguments, so it reports xargs and never data."""
+    seen: list[str] = []
+    try:
+        words: list[str] = strip_leading(tokenize(cleaned(receiver))[0], seen)
+    except ValueError:
+        return "", False
+    if "xargs" in seen:
+        return "xargs", False
+    if not words:
+        return "", False
+    head: str = Path(words[0]).name
+    if head in HEREDOC_DATA_HEADS:
+        return head, True
+    if head == "git":
+        sub, _, config = git_subcommand(words)
+        return head, not config and sub in HEREDOC_GIT_SUBS
+    if head == "gh":
+        positionals: list[str] = [w for w in gh_words(words)[0] if not w.startswith("-")]
+        return head, tuple(positionals[:2]) in HEREDOC_GH_SUBS or tuple(positionals[:1]) in HEREDOC_GH_SUBS
+    return head, False
+
+
+def line_heads(text: str) -> frozenset[str]:
+    """Every command name a line runs (its nested `bash -c`, `eval` and substitutions too), plus the wrappers in front of
+    them; a path or a script file name is reported as `./script`, which counts as an executor."""
+    notes: list[str] = []
+    heads: set[str] = set()
+    for words, _ in parts_of(text, 0, notes):
+        if words:
+            raw: str = words[0]
+            heads.add("./script" if "/" in raw or "\\" in raw or raw.endswith(SCRIPT_SUFFIXES) else Path(raw).name)
+    return frozenset(heads | set(notes))
+
+
+def heredoc_view(command: str) -> Heredocs:
+    """The line the gates should judge, given its heredocs (see `Heredocs`)."""
+    if "<<" not in command:
+        return Heredocs(command)
+    docs: list[dict[str, Any]] | None = scan_heredocs(command)
+    if not docs:
+        return Heredocs(command)
+    pieces: list[str] = []
+    last: int = 0
+    runs: list[str] = []
+    for doc in docs:
+        pieces.append(command[last:doc["body_start"]])
+        last = doc["end"]
+        if not doc["quoted"]:
+            runs += substitutions(join_continuations(command[doc["body_start"]:doc["body_end"]]))
+    outside: str = "".join(pieces) + command[last:]
+    receivers: list[tuple[str, bool]] = [heredoc_receiver(doc["receiver"]) for doc in docs]
+    heads: frozenset[str] = line_heads(outside)
+    bodies: tuple[str, ...] = tuple(command[doc["body_start"]:doc["body_end"]] for doc in docs)
+    names: tuple[str, ...] = tuple(name for name, _ in receivers)
+    data: bool = all(ok for _, ok in receivers) and not any(doc["piped"] for doc in docs) \
+        and not any(h in HEREDOC_EXECUTORS or h == "./script" for h in heads)
+    if not data:
+        return Heredocs(command, False, bodies, names, heads)
+    return Heredocs(outside + "".join("\n" + run for run in runs), True, bodies, names, heads)
+
+
 def norm_path(raw: str) -> list[str]:
     expanded: str = os.path.expanduser(raw).replace("\\", "/")
     return [p for p in PurePosixPath(os.path.normpath(expanded)).parts if p not in ("/", ".")]
@@ -1201,7 +1460,7 @@ def merge_denial(payload: dict[str, Any], cwd: Path) -> str | None:
     tool_input: Any = payload.get("tool_input")
     if payload.get("tool_name") != "Bash" or not isinstance(tool_input, dict):
         return None
-    command: str = str(tool_input.get("command", ""))
+    command: str = heredoc_view(str(tool_input.get("command", ""))).text  # a data heredoc's body is text, not commands
     if parse_failed(command):
         return "a command naming push or merge could not be parsed, so the merge gate denies it"
     reason: str | None = hidden_tool_denial(command)
