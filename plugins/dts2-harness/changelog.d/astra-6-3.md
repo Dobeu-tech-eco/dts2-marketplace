@@ -5,3 +5,4 @@
 - Codex profile notes: never turn on persistent reasoning for a dispatch (its deadline is not a spending cap) and keep each prompt under 272K input tokens, above which the whole request bills at the long-context rate.
 - Codex votes with `gpt-6.3-astra`. A new profile key, `voteModels`, picks the model for a frontier `second-opinion` seat and the council seat; a vote that fails on `gpt-6.3-astra` is re-dispatched with `gpt-6.2-astra`, and the frontier model sits only when both fail. A `readOnlyBlockedModels` entry may name `allowRoles`: codex and codex-api allow 6.3 to vote and still refuse it for reviewer seats.
 - Muse holding a vote seat is now covered by a test.
+- `council.py swap` keeps a failed vote-model seat with its provider: it moves to the next `voteModels` id, then the frontier model, before a bench seat from another provider is used.

@@ -34,6 +34,7 @@ import json
 import random
 import re
 import sys
+import time
 from datetime import date
 from pathlib import Path
 from typing import Any, Final
@@ -561,10 +562,41 @@ def next_round(votes_dir: Path, step: str, kind: str, retry: str | None = None, 
             "retried": retrying, "opensRound": not retrying, "votesDir": str(base)}
 
 
+def retry_vote_model(seats_doc: dict[str, Any], failed: str, reason: str) -> dict[str, Any] | None:
+    """The same provider's next model for a failed vote-model seat, or None when the bench should be used."""
+    seat_list: list[dict[str, str]] = list(seats_doc.get("seats") or [])
+    index: int | None = next((i for i, s in enumerate(seat_list) if s.get("seat") == failed), None)
+    if index is None:
+        return None
+    provider: str = seat_list[index]["provider"]
+    model: str = seat_list[index]["model"]
+    votes: list[str] = id_list(read_profile(provider).get("voteModels"))
+    frontier: str | None = frontier_model(provider)
+    chain: list[str] = list(dict.fromkeys([*votes, *([frontier] if frontier else [])]))
+    if model not in chain or model == frontier:
+        return None
+    seated: set[tuple[str, str]] = {(s["provider"], s["model"]) for s in seat_list}
+    later: list[str] = [m for m in chain[chain.index(model) + 1:] if (provider, m) not in seated]
+    if not later:
+        return None
+    chosen: dict[str, str] = seat_entry(provider, later[0])
+    new_seats: list[dict[str, str]] = [chosen if i == index else s for i, s in enumerate(seat_list)]
+    swap: dict[str, Any] = {"from": failed, "to": chosen["seat"], "from_provider": provider, "to_provider": provider,
+                            "reason": reason, "at": int(time.time())}
+    return {"ok": True, "seats": new_seats, "bench": list(seats_doc.get("bench") or []), "swap": swap}
+
+
 def substitute_seat(seats_doc: dict[str, Any], failed: str, ledger: Path | None, step: str,
                     reason: str = REASON_TIMEOUT) -> dict[str, Any]:
     """Replace a timed-out or failed council seat with the next bench entry; the swap goes to the ledger when one is given.
-    Takes the `seats` and `bench` that `seats` printed. Voting and decision rules are not touched."""
+    Takes the `seats` and `bench` that `seats` printed. Voting and decision rules are not touched.
+    A failed vote-model seat first moves to the provider's next `voteModels` id, then to its frontier model,
+    so the provider keeps its seat before the bench is used."""
+    retry: dict[str, Any] | None = retry_vote_model(seats_doc, failed, reason)
+    if retry is not None:
+        if ledger is not None:
+            record_swap(ledger, step, retry["swap"])
+        return retry
     result: dict[str, Any] = swap_seat(list(seats_doc.get("seats") or []), list(seats_doc.get("bench") or []), failed, reason)
     if result["swap"] and ledger is not None:
         record_swap(ledger, step, result["swap"])

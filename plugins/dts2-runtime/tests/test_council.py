@@ -360,6 +360,22 @@ class SeatsTest(unittest.TestCase):
         both = seats("claude,codex,gemini,grok,muse", failed="codex:gpt-6.3-astra,codex:gpt-6.2-astra")
         self.assertIn(("codex", "gpt-6-astra"), self.pairs(both))
 
+    def test_failed_codex_vote_seat_retries_astra_6_2_before_the_bench(self) -> None:
+        picked = seats("claude,codex,gemini,grok,muse")
+        codex = next(s["seat"] for s in picked["seats"] if s["model"] == "gpt-6.3-astra")
+        folder: Path = make_tmp_home()
+        doc: Path = write(folder, "seats.json", json.dumps(picked))
+        first = run_script("council.py", "swap", "--seats", str(doc), "--failed", codex)
+        self.assertTrue(first["ok"], first)
+        self.assertIn(("codex", "gpt-6.2-astra"), self.pairs(first))
+        self.assertEqual(first["swap"]["to_provider"], "codex")
+        second_doc: Path = write(folder, "seats2.json", json.dumps(first))
+        second = run_script("council.py", "swap", "--seats", str(second_doc), "--failed", first["swap"]["to"])
+        self.assertIn(("codex", "gpt-6-astra"), self.pairs(second))
+        third_doc: Path = write(folder, "seats3.json", json.dumps(second))
+        third = run_script("council.py", "swap", "--seats", str(third_doc), "--failed", second["swap"]["to"])
+        self.assertNotIn("codex", [s["provider"] for s in third["seats"]])
+
     def test_not_enough_distinct_models_is_not_ok(self) -> None:
         result = seats("claude,codex")
         self.assertFalse(result["ok"])
