@@ -30,13 +30,13 @@ KEY_REF: Final[re.Pattern[str]] = re.compile(
     r"^(?:keyring:[\w.\-/]+|op://\S+|doppler:[\w.\-/]+|env:[A-Za-z_][A-Za-z0-9_]*)$"
 )
 REQUIRED_KEYS: Final[tuple[str, ...]] = ("roles", "invocation", "costTier", "statusCommand", "command", "models")
-# Profile keys that end up in argv, a subprocess environment or a file path. A project profile (repo-controlled) may not set
-# them unless the user trusts the project; see trusted_project().
+# Profile keys that end up in argv, a subprocess environment or a file path, plus guards such as readOnlyBlockedModels.
+# A project profile (repo-controlled) may not set them unless the user trusts the project; see trusted_project().
 EXECUTABLE_KEYS: Final[tuple[str, ...]] = (
     "command", "statusCommand", "loginCommand", "roleCommand", "roleCommands", "invocation", "env", "searchPaths",
     "stdin", "headlessFlag", "apiKeyEnv", "rulesFile", "binary", "bin", "path", "cwd",
     "readOnlyCommand", "readOnlyRoles", "budgetFlag", "tierEffort", "apiKeyRef", "homeEnv", "homeFiles",
-    "keyRequired", "leadEligible", "auth", "defaultModel",
+    "keyRequired", "leadEligible", "auth", "defaultModel", "readOnlyBlockedModels",
 )
 
 

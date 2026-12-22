@@ -30,7 +30,7 @@ SCHEMA_KEYS: Final[frozenset[str]] = frozenset({
 OPTIONAL_KEYS: Final[frozenset[str]] = frozenset({
     "roleCommands", "notes", "stdin", "fallback", "env",
     "tierEffort", "modelEfforts", "explicitOnlyEfforts", "defaultModel", "councilModels",
-    "budgetFlag", "readOnlyCommand", "readOnlyRoles", "leadEligible", "builderOutput",
+    "budgetFlag", "readOnlyCommand", "readOnlyRoles", "leadEligible", "builderOutput", "readOnlyBlockedModels", "voteModels",
 })
 VERIFIED: Final[frozenset[str]] = frozenset({"claude", "codex", "opencode"})
 VERIFIED_MODELS: Final[frozenset[str]] = frozenset({"claude", "codex"})
@@ -442,8 +442,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(economy["model"], "gpt-6-luna")
         self.assertIn("model_reasoning_effort=low", economy["argv"])
         frontier: dict[str, Any] = self.resolved("codex", "second-opinion", "frontier")
-        self.assertEqual(frontier["model"], "gpt-6-astra")
-        self.assertEqual(frontier["argv"][frontier["argv"].index("-m") + 1], "gpt-6-astra")
+        self.assertEqual(frontier["model"], "gpt-6.3-astra")
+        self.assertEqual(frontier["argv"][frontier["argv"].index("-m") + 1], "gpt-6.3-astra")
         self.assertIn("model_reasoning_effort=high", frontier["argv"])
         self.assertIn("--sandbox", frontier["argv"])
         self.assertIn("read-only", frontier["argv"])
@@ -455,6 +455,53 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(data["model"], "gpt-6.1-sol")
         self.assertEqual(data["effort"], "high")
         self.assertIn("model_reasoning_effort=high", data["argv"])
+
+    def test_codex_astra_6_3_runs_as_explicit_builder(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "builder", "--tier", "standard",
+                         "--model", "gpt-6.3-astra", "--effort", "high")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data: dict[str, Any] = json.loads(result.stdout)
+        self.assertEqual(data["argv"][data["argv"].index("-m") + 1], "gpt-6.3-astra")
+
+    def test_codex_vote_seat_runs_astra_6_3(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "second-opinion", "--tier", "frontier")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data: dict[str, Any] = json.loads(result.stdout)
+        self.assertEqual(data["model"], "gpt-6.3-astra")
+
+    def test_codex_vote_seat_falls_back_to_astra_6_2(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "second-opinion", "--tier", "frontier",
+                         "--model", "gpt-6.2-astra")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        data: dict[str, Any] = json.loads(result.stdout)
+        self.assertEqual(data["model"], "gpt-6.2-astra")
+        profile: dict[str, Any] = json.loads((PROFILE_DIR / "codex.json").read_text())
+        self.assertEqual(profile["voteModels"], ["gpt-6.3-astra", "gpt-6.2-astra"])
+
+    def test_vote_models_apply_only_to_frontier_second_opinion(self) -> None:
+        result = raw_run("command", "--agent", "codex", "--role", "second-opinion", "--tier", "standard")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["model"], "gpt-6.1-sol")
+
+    def test_codex_api_refuses_astra_6_3_for_reviewer_allows_vote(self) -> None:
+        refused = raw_run("command", "--agent", "codex-api", "--role", "reviewer", "--tier", "standard",
+                          "--model", "gpt-6.3-astra")
+        self.assertEqual(refused.returncode, 1)
+        self.assertIn("readOnlyBlockedModels", refused.stderr)
+        allowed = raw_run("command", "--agent", "codex-api", "--role", "second-opinion", "--tier", "standard",
+                          "--model", "gpt-6.3-astra")
+        self.assertEqual(allowed.returncode, 0, allowed.stderr)
+
+    def test_muse_can_take_a_vote_seat(self) -> None:
+        result = raw_run("command", "--agent", "muse", "--role", "second-opinion", "--tier", "frontier")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["model"], "muse-wonder-1.0")
+
+    def test_codex_frontier_seat_is_not_a_blocked_model(self) -> None:
+        data: dict[str, Any] = json.loads((PROFILE_DIR / "codex.json").read_text())
+        self.assertNotIn(data["models"]["frontier"], data["readOnlyBlockedModels"])
+        self.assertNotIn("ultra", data["modelEfforts"]["gpt-6.3-astra"])
+        self.assertNotIn("ultra", data["modelEfforts"]["gpt-6.2-astra"])
 
     def test_codex_stdin_is_dev_null(self) -> None:
         self.assertEqual(self.resolved("codex", "builder")["stdin"], "/dev/null")

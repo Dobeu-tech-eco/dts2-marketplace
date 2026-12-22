@@ -77,5 +77,11 @@
     "frontier": 7,
     "standard": 3,
     "economy": 1
+  },
+  "readOnlyBlockedModels": {
+    "gpt-6.3-astra": {
+      "reason": "its system card (2026-12-11) reports weaker resistance to repeated prompt injection than earlier Astra models, so it never takes a read-only reviewer seat; the owner allowed it to vote (2026-12-21)",
+      "allowRoles": ["second-opinion"]
+    }
   }
 }
