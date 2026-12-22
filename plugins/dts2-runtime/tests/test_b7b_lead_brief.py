@@ -57,7 +57,7 @@ class LeadBriefTests(unittest.TestCase):
 
     def test_points_at_the_files_instead_of_inlining_them(self) -> None:
         text: str = self.build()
-        for needle in (".harness/end-state.md", ".harness/discipline.md", ".harness/lessons.md", ".harness/config.yaml"):
+        for needle in (".harness/end-state.md", ".harness/discipline.md", ".harness/lessons.md", ".harness/config.yaml", ".harness/state.md"):
             self.assertIn(needle, text)
 
     def test_empty_ledger_says_no_checks_yet(self) -> None:

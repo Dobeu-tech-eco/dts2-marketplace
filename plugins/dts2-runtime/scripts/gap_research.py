@@ -15,6 +15,7 @@ Subcommands:
     resolve  mark an open row resolved with a note (how the gap was closed)
     pass     the setup gap pass: scan the end state and roadmap, add one "gap" row per new finding, and write
              `.harness/research/gap-pass.json` for the current roadmap scope key
+    trap     record the choice that looks tempting but is probably a trap as a "gap" row, so it blocks the lock like the rest
 
 The gap pass is the first loop gate. The roadmap does not lock (approvals.py) until `lock_block` returns None: a pass ran
 for exactly the current scope key and no "gap" row is open. A gap is open while proposed or escalated and is dispositioned
@@ -26,6 +27,7 @@ assumption checks read prose and list lines only (a table row names components, 
                 (the "serves component", "lane" or "owner" column)
     dependency  a line mentioning a dependency, service, vendor or API with no price, cost, free or "$" on it
     assumption  a line containing "assume", "assumption" or "unverified" and not the word "verified"
+    trap        never found by the pass; an agent answers the trap question and records it with `trap`
 A rejected or resolved gap is never added again by a later pass. The scope key covers the Sections and Acceptance lines only,
 so prose-only edits do not invalidate a pass. `.harness/roadmap.md` is scanned only while its "scope key:" line matches the
 current key.
@@ -50,7 +52,12 @@ from state_io import atomic_write  # noqa: E402
 LEDGER_REL: Final[str] = state_io.rel("research", "gaps.jsonl")
 KINDS: Final[tuple[str, ...]] = ("section", "criterion")
 GAP_KIND: Final[str] = "gap"
-CATEGORIES: Final[tuple[str, ...]] = ("owner", "section", "dependency", "assumption")
+TRAP: Final[str] = "trap"
+TRAP_QUESTION: Final[str] = (
+    "Which choice on this roadmap looks tempting but is probably a trap, and why? Record a real one with "
+    "`gap_research.py <repo> trap --text T --why W`, then run the pass again. If there is none, say what you checked."
+)
+CATEGORIES: Final[tuple[str, ...]] = ("owner", "section", "dependency", "assumption", TRAP)
 PASS_REL: Final[str] = state_io.rel("research", "gap-pass.json")
 ROADMAP_VIEW_REL: Final[str] = roadmap.ROADMAP_REL
 PASS_LANE: Final[str] = "setup"
@@ -464,6 +471,21 @@ def gap_pass(repo: Path) -> dict[str, Any]:
     return result
 
 
+def trap(repo: Path, text: str, why: str) -> dict[str, Any]:
+    """Record a trap as a "gap" row, so the lock waits for its disposition. The same text is kept once, as in the pass."""
+    rows: list[dict[str, Any]] = read_rows(repo)
+    text, why = clean(text), clean(why)
+    if not text or not why:
+        raise GapError("a trap needs a text and a reason")
+    for row in rows:
+        if row.get("category") == TRAP and str(row.get("text", "")).lower() == text.lower():
+            return row
+    added: dict[str, Any] = {"id": next_id(rows), "kind": GAP_KIND, "category": TRAP, "lane": PASS_LANE, "text": text,
+                             "why": why, "source": "loop", "status": STATUS_PROPOSED, "added": now()}
+    write_rows(repo, [*rows, added])
+    return added
+
+
 def lock_block(repo: Path, key: str) -> str | None:
     """None when a gap pass ran for exactly this roadmap key and no "gap" row is open; else a one-line reason."""
     command: str = f"gap_research.py {repo} pass"
@@ -504,6 +526,9 @@ def build_parser() -> argparse.ArgumentParser:
     done.add_argument("id")
     done.add_argument("--note", required=True)
     sub.add_parser("pass")
+    tempting: argparse.ArgumentParser = sub.add_parser("trap")
+    tempting.add_argument("--text", required=True, help="the choice that looks tempting but is probably a trap")
+    tempting.add_argument("--why", required=True)
     return parser
 
 
@@ -518,7 +543,9 @@ def run(args: argparse.Namespace) -> Any:
     if args.command == "resolve":
         return resolve(repo, args.id, args.note)
     if args.command == "pass":
-        return gap_pass(repo)
+        return {**gap_pass(repo), "ask": TRAP_QUESTION}
+    if args.command == "trap":
+        return trap(repo, args.text, args.why)
     return reject(repo, args.id, args.reason)
 
 

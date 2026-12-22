@@ -33,7 +33,7 @@ Lessons live in the repo, so they travel with the code and every agent and machi
 2. For each candidate decide: new lesson, merge into an existing one (bump its count), or drop (one-off, too vague, or already covered).
 3. Write each lesson as one line that an agent can act on:
    `- [L-014] Validate webhook signatures before parsing the body. (seen 3x, last 2026-10-17, source: run 20261017-0012)`
-   Rules start with a verb, name the specific thing, and avoid "be careful".
+   Rules start with a verb, name the specific thing, and avoid "be careful". When the evidence shows why, end the rule with `because <reason>`, so it also covers the next similar case.
    A lesson tied to part of the repo ends with `{paths: src/api/**, *.ts}` (comma-separated globs; `**` crosses directories, `*` stays in one). Session start and `scope-check.py --lessons` print it only when a changed file or an active lane file matches, newest 5. A lesson with no `{paths: ...}` always prints.
    A lesson seen twice (same normalized text, or same file and rule) is offered for promotion: a line in `.harness/checks.sh` (sourced by the Stop hook), a test skeleton in the repo's test directory, or a `review-checklist.md` entry. Record `lives at <path>` on the lesson.
 4. Keep the list short: at most 40 lessons. Do not prune yet. List the unpromoted lessons last seen more than 90 days ago (and, past 40, the oldest single-occurrence ones) as the proposed drops.

@@ -2,8 +2,8 @@
 """Plan gate (AA-5): PASS or FAIL for a lead plan before the checkpoint. Read-only.
 
 Checks: a `## Foundation` section, exclusive file ownership across Foundation, builders and integration, a valid
-`complexity:` per builder (which fixes model and effort; no frontier builder), and prints an estimated token
-count. Exit 0 on PASS, 1 on FAIL."""
+`complexity:` per builder (which fixes model and effort; no frontier builder), a `serves:` on every task (the roadmap
+section, acceptance criterion or `task` it answers), and prints an estimated token count. Exit 0 on PASS, 1 on FAIL."""
 from __future__ import annotations
 
 import argparse
@@ -28,6 +28,12 @@ OWNS: Final[re.Pattern[str]] = re.compile(r"\|\s*owns:\s*([^|]*)")
 COMPLEXITY: Final[re.Pattern[str]] = re.compile(r"^complexity:\s*(\w+)", re.MULTILINE)
 NO_FOUNDATION: Final[re.Pattern[str]] = re.compile(r"Foundation:\s*none needed", re.IGNORECASE)
 TASK_LINE: Final[re.Pattern[str]] = re.compile(r"^-\s+T\d+\b", re.MULTILINE)
+BULLET: Final[re.Pattern[str]] = re.compile(r"^\s*(?:[-*]|\d+\.)\s+(?:\[[ xX]\]\s+)?(.*)$")
+TASK_ID: Final[re.Pattern[str]] = re.compile(r"^\**(T\d+\w*)", re.IGNORECASE)
+SERVES: Final[re.Pattern[str]] = re.compile(r"\|\s*\**serves:\**([^|]*)", re.IGNORECASE)
+SERVES_TRIM: Final[str] = " \t\n*_`.()\"'"
+SERVES_NOTHING: Final[tuple[str, ...]] = ("", "-", "–", "—", "none", "nothing", "unknown", "tbd", "n/a", "?")
+LABEL_CHARS: Final[int] = 40
 
 
 def split_blocks(plan: str) -> list[tuple[str, str]]:
@@ -49,6 +55,30 @@ def owns_of(body: str) -> list[str]:
     return paths
 
 
+def untraced(label: str, body: str) -> list[str]:
+    """One failure per task that names nothing it serves. A task is a bullet with a T id or an `owns:`, with its wrapped lines.
+    The value is not looked up in the end state: the reviewer judges whether it is the right section."""
+    tasks: list[str] = []
+    for line in body.splitlines():
+        bullet = BULLET.match(line)
+        if bullet:
+            tasks.append(bullet.group(1))
+        elif tasks:
+            tasks[-1] += f"\n{line}"
+    failures: list[str] = []
+    for text in tasks:
+        task = TASK_ID.match(text)
+        if not task and not OWNS.search(text):
+            continue
+        served = SERVES.search(text)
+        value: str = served.group(1).strip(SERVES_TRIM).lower() if served else ""
+        if value in SERVES_NOTHING or value.startswith("<"):
+            name: str = task.group(1) if task else text.split("|")[0].strip()[:LABEL_CHARS]
+            failures.append(f"{label}: {name} names nothing it serves; add `serves: S<n>`, a criterion or `task`, "
+                            "or ask the owner before planning it")
+    return failures
+
+
 def overlaps(a: str, b: str) -> bool:
     """Two ownership entries collide when some path could match both: equal, a dir/ prefix over the other, a glob over a file, or two
     globs that could match a common path (conservative: `src/**` and `src/api/*.py` collide)."""
@@ -66,6 +96,7 @@ def evaluate(plan: str) -> dict[str, object]:
         if title.startswith("Foundation"):
             has_foundation = True
             label: str = "Foundation"
+            failures.extend(untraced(label, body))
             owners.extend((label, p) for p in owns_of(body))
             if NO_FOUNDATION.search(body) and not owns_of(body):
                 continue
@@ -82,9 +113,11 @@ def evaluate(plan: str) -> dict[str, object]:
                                "effort": EFFORT[complexity_f], "tokens": estimate_f})
         elif title.startswith("Integration"):
             owners.extend(("Integration", p) for p in owns_of(body))
+            failures.extend(untraced("Integration", body))
             tokens += TOKENS_PER_TASK[FOUNDATION_DEFAULT] * max(1, len(TASK_LINE.findall(body)))
         elif BUILDER_HEADING.match(title):
             label = "Builder " + BUILDER_HEADING.match(title).group(1)  # type: ignore[union-attr]
+            failures.extend(untraced(label, body))
             owners.extend((label, p) for p in owns_of(body))
             found = COMPLEXITY.search(body)
             if not found or found.group(1) not in EFFORT:

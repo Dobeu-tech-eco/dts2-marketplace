@@ -86,15 +86,15 @@ wave: 0
 {foundation}
 ### Builder 1 (claude) — skills: none
 complexity: normal
-- T1 goal | owns: {own1} | depends: none | done when: ok
+- T1 goal | serves: S1 | owns: {own1} | depends: none | done when: ok
 ### Builder 2 (claude) — skills: none
 complexity: mechanical
-- T2 goal | owns: {own2} | depends: none | done when: ok
+- T2 goal | serves: S2 | owns: {own2} | depends: none | done when: ok
 ## Done
 - x — check: tests `t`
 Axes: correctness
 """
-FOUNDATION_OK: Final[str] = "complexity: normal\n- T0 types | owns: core/types.ts | depends: none | done when: ok"
+FOUNDATION_OK: Final[str] = "complexity: normal\n- T0 types | serves: S1, S2 | owns: core/types.ts | depends: none | done when: ok"
 
 
 class PlanGateTests(unittest.TestCase):
@@ -114,7 +114,7 @@ class PlanGateTests(unittest.TestCase):
         self.assertEqual(self.verdict("src/*.py", "src/*.ts")["verdict"], "PASS")
 
     def test_foundation_needs_a_complexity(self) -> None:
-        report = self.verdict("src/a/", "src/b/", "- T0 types | owns: core/types.ts | depends: none | done when: ok")
+        report = self.verdict("src/a/", "src/b/", "- T0 types | serves: S1, S2 | owns: core/types.ts | depends: none | done when: ok")
         self.assertEqual(report["verdict"], "FAIL")
         self.assertTrue(any("Foundation" in f and "complexity" in f for f in report["failures"]))  # type: ignore[attr-defined]
 
