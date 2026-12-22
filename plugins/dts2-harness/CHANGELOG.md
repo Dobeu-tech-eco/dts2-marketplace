@@ -7,6 +7,13 @@ Released versions live in this file. Work that has not been released yet lives i
 Each version heading is followed by its release date on the first line (`_Released YYYY-MM-DD_`). The repository holds no release tags, so each date is the date of the commit that bumped the version.
 The plugin was renamed twice: `dts2-harness` became `dts2` in 4.0.0 and `dts2` became `dt` in 5.0.0. Older entries keep the command names that were current at the time.
 
+## [6.6.0]
+
+_Released 2026-12-22_
+
+### Added
+- `/dt:run` runs Claude Code's `/code-review --stack` as the last gate before the ship commit when Claude is the lead and the run builds on another unmerged branch. It reviews the run's branch and the branches under it in one pass. A CRITICAL or HIGH finding on the run's own lines stops the commit and goes through Fix; lower findings and findings on the branches below go to Open risks, and the branch-below ones also become action items. `scripts/stack_review.py check` decides. It skips with a reason when the lead is not Claude, the `claude` CLI is older than 2.1.352, settings hide the bundled review skill, or the run is not on a stack (its base is on the default branch, local or on origin, or on `dev` or `develop`). When anything else could answer `/code-review` (the `code-review` companion, any personal, project or nested skill of that name, or a legacy `.claude/commands/**/code-review.md`), it uses the bundled skill's `/review` alias, and it skips when both names are taken. Other leads keep their review path.
+
 ## [6.5.0]
 
 _Released 2026-12-22_
