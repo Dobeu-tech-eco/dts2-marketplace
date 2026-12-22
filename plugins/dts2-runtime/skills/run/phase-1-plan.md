@@ -6,6 +6,7 @@ Dispatch `dt:lead` (seat: sign-off, tier `frontier`) with `model` = claude `fron
 A lead report whose first line is `PARTIAL: hit turn cap at <step>` is not a plan: do not open the checkpoint; re-dispatch the lead with a narrower scope or a fresh agent (same `model` and `effort`), inside the fix-loop cap.
 - Assign only agents in the probe's `usable` list. Builders are execution seats at every complexity: the cheapest capable agent by profile `tokenBurn.standard` (ties broken by `costTier`), never a frontier model. Axis reviews are advisory seats: the cheapest available agent whose roles include the seat. The strongest agent holds the sign-off seats: the plan, the verifier, and the final review (the `lead_provider` setting picks which provider, default claude).
 - Rate every `### Builder N` with `complexity: mechanical|normal|design`.
+- Give every task a `serves:` (a section, an acceptance criterion or `task`), skip work the `## Done` log in `.harness/state.md` already lists, and end Risks with a `Trap:` line.
 - Plan from the `## Sections` table and end the plan with `## Ready queue` for sections that are ready but beyond the builder cap.
 - Put a `## Foundation` section (`wave: 0`) before the builders: shared types, config, schema and skeleton built first, or `Foundation: none needed — <why>`.
 - Prefer vertical slices: one builder per feature across data, api and ui, tests with it, not one builder per layer. Where two builders share a contract, declare it on the sections: `provides:` on the builder that creates it, `consumes:` on the one that uses it, and `stubbed_on:` when the consumer can build against a stub and start at once (it still merges after its provider).
@@ -14,7 +15,7 @@ A lead report whose first line is `PARTIAL: hit turn cap at <step>` is not a pla
 
 **Plan checkpoint.** It will not open without the lead's `## Done` section with at least one line. If the section is missing or empty, send the plan back to the lead once with "Add the Done section: one outcome per line with its check method." Still missing → stop and say why.
 
-**Plan gate.** Save the plan to `.harness/runs/<stamp>/plan.md`, then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/plan-gate.py" .harness/runs/<stamp>/plan.md`. It checks the `## Foundation` section, exclusive file ownership (no file or dir/ prefix owned twice), a `complexity:` per builder with its model and effort (never frontier), and prints estimated tokens. `PLAN GATE: FAIL` blocks the checkpoint: send the plan back to the lead once with the `FAIL:` lines. Still failing → stop and say why.
+**Plan gate.** Save the plan to `.harness/runs/<stamp>/plan.md`, then run `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/plan-gate.py" .harness/runs/<stamp>/plan.md`. It checks the `## Foundation` section, exclusive file ownership (no file or dir/ prefix owned twice), a `complexity:` per builder with its model and effort (never frontier), a `serves:` on every task, and prints estimated tokens. `PLAN GATE: FAIL` blocks the checkpoint: send the plan back to the lead once with the `FAIL:` lines. Still failing → stop and say why.
 
 Show, in this order:
 - The plan as the lead wrote it, including `## Done` and `Axes:`.

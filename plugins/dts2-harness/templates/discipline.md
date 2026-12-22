@@ -13,6 +13,7 @@ Read by lead, builder, reviewer and verifier. Copied to `.harness/discipline.md`
    A prose rule is for a judgement call only. When a mistake or review comment recurs, the fix is a lint rule, a test or a hook, not one more line in AGENTS.md or CLAUDE.md. Delete steering lines that change nothing, such as "write clean code".
 5. **State outside the chat.**
    Where it bites: `.harness/state.md` holds decisions, failures and open items, appended by run and learn, and read at session start by `session-lessons.sh`. The file is the record.
+   Memory comes in three kinds, and each has one home. Facts, read every run: `end-state.md` and `config.yaml`. The log of what is already built: `## Done` in `state.md`, one line per finished section or item. Lessons: `lessons.md`, each with the reason behind it. Check the log before planning or building, and never rebuild what it lists.
 6. **Auto-add the receipt.**
    Where it bites: `hooks/pr-receipt.sh` runs on `gh pr create` and `gh pr edit`. If the PR body lacks `## Change receipt`, it edits it in, and it adds or extends the PR template in the same branch when neither the repo nor the org default has the section.
 7. **Auto hand-off on stall.** If the lead hits a usage or token limit, or goes unresponsive on a thread, immediately write the handoff (handoff-write.py) and fail over to the next eligible lead provider (failover.py `next_lead`, honoring `lead_provider`). Record the hand-off and the provider switch in the receipt. Never drop the thread silently.

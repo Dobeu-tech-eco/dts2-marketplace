@@ -117,8 +117,28 @@ class PassTests(unittest.TestCase):
         self.assertEqual(recorded, self.result)
         self.assertEqual(recorded["key"], roadmap.status(self.repo)["key"])
         self.assertEqual(recorded["found"], 8)
-        self.assertEqual(recorded["counts"], {"owner": 4, "section": 1, "dependency": 1, "assumption": 2})
+        self.assertEqual(recorded["counts"], {"owner": 4, "section": 1, "dependency": 1, "assumption": 2, "trap": 0})
         self.assertEqual(recorded["open"], [f"G-{n}" for n in range(1, 9)])
+
+    def test_a_trap_is_an_open_gap_until_it_has_a_disposition(self) -> None:
+        row: dict[str, Any] = gap_research.trap(self.repo, "search is already in the platform", "we would maintain a copy")
+        self.assertEqual((row["kind"], row["category"], row["status"]), ("gap", "trap", "proposed"))
+        for gap in gap_research.open_gaps(gap_research.read_rows(self.repo)):
+            if gap["id"] != row["id"]:
+                gap_research.reject(self.repo, gap["id"], "fixture")
+        again: dict[str, Any] = gap_research.gap_pass(self.repo)
+        self.assertEqual((again["open"], again["counts"]["trap"]), ([row["id"]], 1))
+        self.assertIn(row["id"], gap_research.lock_block(self.repo, again["key"]) or "")
+        gap_research.resolve(self.repo, row["id"], "dropped the section")
+        self.assertIsNone(gap_research.lock_block(self.repo, again["key"]))
+
+    def test_the_same_trap_is_recorded_once_and_needs_a_reason(self) -> None:
+        first: dict[str, Any] = gap_research.trap(self.repo, "Search is a trap", "reason")
+        gap_research.reject(self.repo, first["id"], "the owner wants it")
+        self.assertEqual(gap_research.trap(self.repo, "search is a trap", "other")["id"], first["id"])
+        for text, why in (("", "reason"), ("text", " ")):
+            with self.subTest(text=text), self.assertRaises(gap_research.GapError):
+                gap_research.trap(self.repo, text, why)
 
     def test_second_pass_adds_nothing(self) -> None:
         again: dict[str, Any] = gap_research.gap_pass(self.repo)

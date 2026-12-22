@@ -7,3 +7,5 @@ Append entries as `- <date> <text>`.
 ## Failures and escalations
 
 ## Open items
+
+## Done

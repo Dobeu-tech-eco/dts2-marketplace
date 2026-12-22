@@ -30,7 +30,7 @@ EXPECTED: Final[dict[str, list[str]]] = {
         "# Action items", "## Secrets", "| name | unlocks | consumed in | how to add | status |",
         "## Decisions", "| item | context | status |",
     ],
-    "state.md": ["# Harness state", "## Decisions", "## Failures and escalations", "## Open items"],
+    "state.md": ["# Harness state", "## Decisions", "## Failures and escalations", "## Open items", "## Done"],
     "pr-template.md": ["## Summary"] + RECEIPT_HEADINGS,
     "dts2-harness.local.md": [
         "end_state_threshold: 80", "config.yaml", "dev_server:", "# Learning", "auto_learn: true",

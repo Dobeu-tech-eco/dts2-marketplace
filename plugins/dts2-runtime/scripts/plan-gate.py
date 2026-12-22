@@ -2,8 +2,8 @@
 """Plan gate (AA-5): PASS or FAIL for a lead plan before the checkpoint. Read-only.
 
 Checks: a `## Foundation` section, exclusive file ownership across Foundation, builders and integration, a valid
-`complexity:` per builder (which fixes model and effort; no frontier builder), and prints an estimated token
-count. Exit 0 on PASS, 1 on FAIL."""
+`complexity:` per builder (which fixes model and effort; no frontier builder), a `serves:` on every task (the roadmap
+section, acceptance criterion or `task` it answers), and prints an estimated token count. Exit 0 on PASS, 1 on FAIL."""
 from __future__ import annotations
 
 import argparse
@@ -28,6 +28,9 @@ OWNS: Final[re.Pattern[str]] = re.compile(r"\|\s*owns:\s*([^|]*)")
 COMPLEXITY: Final[re.Pattern[str]] = re.compile(r"^complexity:\s*(\w+)", re.MULTILINE)
 NO_FOUNDATION: Final[re.Pattern[str]] = re.compile(r"Foundation:\s*none needed", re.IGNORECASE)
 TASK_LINE: Final[re.Pattern[str]] = re.compile(r"^-\s+T\d+\b", re.MULTILINE)
+TASK_ID: Final[re.Pattern[str]] = re.compile(r"^-\s+(T\d+)\b")
+SERVES: Final[re.Pattern[str]] = re.compile(r"\|\s*serves:\s*([^|]*)", re.IGNORECASE)
+SERVES_NOTHING: Final[tuple[str, ...]] = ("", "-", "none", "tbd", "n/a", "?")
 
 
 def split_blocks(plan: str) -> list[tuple[str, str]]:
@@ -49,6 +52,18 @@ def owns_of(body: str) -> list[str]:
     return paths
 
 
+def untraced(label: str, body: str) -> list[str]:
+    """One failure per task line that names no section, acceptance criterion or `task` it serves."""
+    failures: list[str] = []
+    for line in body.splitlines():
+        task = TASK_ID.match(line)
+        served = SERVES.search(line)
+        if task and (served is None or served.group(1).strip().lower() in SERVES_NOTHING):
+            failures.append(f"{label}: {task.group(1)} names nothing it serves; add `serves: S<n>`, a criterion or `task`, "
+                            "or ask the owner before planning it")
+    return failures
+
+
 def overlaps(a: str, b: str) -> bool:
     """Two ownership entries collide when some path could match both: equal, a dir/ prefix over the other, a glob over a file, or two
     globs that could match a common path (conservative: `src/**` and `src/api/*.py` collide)."""
@@ -66,6 +81,7 @@ def evaluate(plan: str) -> dict[str, object]:
         if title.startswith("Foundation"):
             has_foundation = True
             label: str = "Foundation"
+            failures.extend(untraced(label, body))
             owners.extend((label, p) for p in owns_of(body))
             if NO_FOUNDATION.search(body) and not owns_of(body):
                 continue
@@ -82,9 +98,11 @@ def evaluate(plan: str) -> dict[str, object]:
                                "effort": EFFORT[complexity_f], "tokens": estimate_f})
         elif title.startswith("Integration"):
             owners.extend(("Integration", p) for p in owns_of(body))
+            failures.extend(untraced("Integration", body))
             tokens += TOKENS_PER_TASK[FOUNDATION_DEFAULT] * max(1, len(TASK_LINE.findall(body)))
         elif BUILDER_HEADING.match(title):
             label = "Builder " + BUILDER_HEADING.match(title).group(1)  # type: ignore[union-attr]
+            failures.extend(untraced(label, body))
             owners.extend((label, p) for p in owns_of(body))
             found = COMPLEXITY.search(body)
             if not found or found.group(1) not in EFFORT:
