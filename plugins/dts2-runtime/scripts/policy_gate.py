@@ -336,13 +336,13 @@ def rule_matches(rule: dict[str, Any], words: list[str]) -> bool:
 
 
 # gh flags that take a value in every gh sub-command that has them (pflag reads the next word as the value even when it starts
-# with `-`): long forms, the global -R, and the short forms that mean a value-taking flag wherever they exist. Left out on
-# purpose: `--commit` (an optional value in `gh browse`) and `-s`, `-r`, `-m`, `-d`, `-f`, `-a` (booleans in some sub-commands).
+# with `-`): long forms and the global -R only. Short forms are left out because their meaning changes per sub-command (`-s`
+# is a boolean in `gh pr merge`), and `--commit` because it takes an optional value in `gh browse`. A flag not listed keeps
+# main's fail-closed refusal.
 GH_VALUE_FLAGS: Final[frozenset[str]] = frozenset({
     "-R", "--body", "--body-file", "--title", "--repo", "--base", "--head", "--json", "--jq", "--template", "--label",
     "--assignee", "--reviewer", "--milestone", "--project", "--search", "--limit", "--state", "--author", "--branch",
     "--workflow", "--ref", "--hostname", "--subject", "--match-head-commit", "--job", "--attempt",
-    "-b", "-t", "-F", "-q", "-B", "-H", "-L",
 })
 
 

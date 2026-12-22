@@ -64,10 +64,10 @@ class DataHeredocsPass(unittest.TestCase):
 class GhValueExpansionsPass(unittest.TestCase):
     def test_quoted_values_of_value_flags_pass(self) -> None:
         for command in (
-            'gh pr create -t "$T" -b "$B" -B main -H "$BR"',
-            'gh pr list -L "$N" -q "$Q" --json number',
+            'gh pr create --title "$T" --body "$B" --base main --head "$BR"',
+            'gh pr list --limit "$N" --jq "$Q" --json number',
             'gh pr create --title "$(cat t.txt)" --body-file "$S/pr.md"',
-            'gh api repos/o/r/pulls -F "title=$T" -q .number',
+            'gh -R "$REPO" pr view 5 --json title',
         ):
             with self.subTest(command=command):
                 self.assertIsNone(denied(command))
@@ -97,6 +97,8 @@ class StillRefused(unittest.TestCase):
             'gh pr merge 5 --body "$@"',                # quoted, but "$@" is many words
             'gh pr create --title "${ARGS[@]}"',        # same for an array
             'gh pr create -t "${!PRE@}"',
+            'gh pr merge 5 -s "$X"',                    # -s is a boolean in gh pr merge, so "$X" is free
+            'gh pr create -t "$T"',                     # short forms are not exempt: their meaning varies by sub-command
         ):
             with self.subTest(command=command):
                 self.assert_refused(command, "admin-flag")
