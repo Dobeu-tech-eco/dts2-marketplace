@@ -7,7 +7,7 @@ description: "Run the dts2 plan, build, review, verify pipeline on a task in one
 
 # Run — plan, build, review, verify, ship
 
-Follow the phases in order. Every agent dispatch uses the Agent tool with `subagent_type: dt:<role>` and a `model` override taken from `roster.py model` (claude: `economy` → `haiku`, `standard` → `sonnet`, `frontier` → `opus`). The lead and the verifier always run on `frontier`: frontier is for advice and sign-off only, never for a builder (Rule 9.2).
+Follow the phases in order. Every agent dispatch uses the Agent tool with `subagent_type: dt:<role>` and a `model` override taken from `roster.py model` (claude: `economy` → `haiku`, `standard` → `sonnet`, `frontier` → `opus`). The lead runs on `fable` and the verifier on `frontier` (Rule 9.17): both are for advice and sign-off only, never for a builder (Rule 9.2).
 
 If the request is `run add secret NAME`, run the **Pre-check** below, then skip to **Add secret mode**.
 

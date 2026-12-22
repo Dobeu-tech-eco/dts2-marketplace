@@ -1,7 +1,7 @@
 ---
 name: lead
 description: Read-only planner. Slices the approved end state into a DAG of tasks with exclusive file ownership, assigns builders separate file sets and skills, defines done, and picks reviewer axes. Never writes code.
-model: opus
+model: fable
 tools: Read, Grep, Glob
 ---
 

@@ -21,7 +21,7 @@ MODEL: Final[dict[str, str]] = {"mechanical": "haiku", "normal": "sonnet", "desi
 TOKENS_PER_TASK: Final[dict[str, int]] = {"mechanical": 15_000, "normal": 40_000, "design": 80_000}
 TOKENS_PER_REVIEW_AXIS: Final[int] = 25_000
 FOUNDATION_DEFAULT: Final[str] = "normal"  # used for the integration section
-FRONTIER_WORDS: Final[re.Pattern[str]] = re.compile(r"\b(opus|frontier)\b", re.IGNORECASE)
+FRONTIER_WORDS: Final[re.Pattern[str]] = re.compile(r"\b(opus|fable|frontier)\b", re.IGNORECASE)
 HEADING: Final[re.Pattern[str]] = re.compile(r"^(#{2,3})\s+(.*)$")
 BUILDER_HEADING: Final[re.Pattern[str]] = re.compile(r"^Builder\s+(\d+)\b")
 OWNS: Final[re.Pattern[str]] = re.compile(r"\|\s*owns:\s*([^|]*)")
@@ -105,7 +105,7 @@ def evaluate(plan: str) -> dict[str, object]:
                 failures.append(f"{label}: missing or invalid complexity (mechanical|normal|design); Foundation carries model and effort like a builder")
                 continue
             complexity_f: str = found_f.group(1)
-            if re.search(r"model:\s*(opus|frontier)", body, re.IGNORECASE):
+            if re.search(r"model:\s*(opus|fable|frontier)", body, re.IGNORECASE):
                 failures.append(f"{label}: a builder never runs a frontier model")
             estimate_f: int = TOKENS_PER_TASK[complexity_f] * max(1, len(TASK_LINE.findall(body)))
             tokens += estimate_f
@@ -124,7 +124,7 @@ def evaluate(plan: str) -> dict[str, object]:
                 failures.append(f"{label}: missing or invalid complexity (mechanical|normal|design)")
                 continue
             complexity: str = found.group(1)
-            if FRONTIER_WORDS.search(title) or re.search(r"model:\s*(opus|frontier)", body, re.IGNORECASE):
+            if FRONTIER_WORDS.search(title) or re.search(r"model:\s*(opus|fable|frontier)", body, re.IGNORECASE):
                 failures.append(f"{label}: a builder never runs a frontier model")
             count: int = max(1, len(TASK_LINE.findall(body)))
             estimate: int = TOKENS_PER_TASK[complexity] * count
