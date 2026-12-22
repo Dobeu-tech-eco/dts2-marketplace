@@ -456,7 +456,9 @@ HEREDOC_EXECUTORS: Final[frozenset[str]] = SHELLS | HEREDOC_INTERPRETERS | froze
     "eval", "source", ".", "exec", "ssh", "su", "doas", "make", "npx", "pnpx", "bunx", "watch", "script"})
 # Outside the bodies, a process substitution (`> >(bash)`, `<(...)`) can hand a body to a program the tokenizer reports only as a
 # redirect target, and a hook path can be written now and run by a later git command on the same line.
-HEREDOC_RUNS_LATER: Final[re.Pattern[str]] = re.compile(r"[<>]\(|\.git[/\\]+hooks|hookspath", re.I)
+# A function definition, alias, hash or PATH change on the line can make `cat` mean something else.
+HEREDOC_RUNS_LATER: Final[re.Pattern[str]] = re.compile(
+    r"[<>]\(|\.git[/\\]+hooks|hookspath|\(\s*\)|\bfunction\b|\b(?:alias|hash|enable)\b|\bPATH\+?=", re.I)
 SCRIPT_SUFFIXES: Final[tuple[str, ...]] = (".sh", ".bash", ".zsh", ".py", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".pl", ".rb", ".php")
 
 
@@ -671,7 +673,8 @@ def line_heads(text: str) -> frozenset[str]:
     for words, _ in parts_of(text, 0, notes):
         if words:
             raw: str = words[0]
-            heads.add("./script" if "/" in raw or "\\" in raw or raw.endswith(SCRIPT_SUFFIXES) else Path(raw).name)
+            hidden: bool = raw.startswith(("$", "`")) or "/" in raw or "\\" in raw or raw.endswith(SCRIPT_SUFFIXES)
+            heads.add("./script" if hidden else Path(raw).name)  # a path, a script or an expanded command word may run anything
     return frozenset(heads | set(notes))
 
 

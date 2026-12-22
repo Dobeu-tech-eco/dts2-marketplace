@@ -132,6 +132,11 @@ class StillRefused(unittest.TestCase):
             "tee >(sh) <<'EOF'\ngit push --force\nEOF",
             "cat > .git/hooks/pre-push <<'EOF'\ngit push --force origin main\nEOF\ngit push",
             "git -c core.hooksPath=h commit -F - <<'EOF'\ngit push --force\nEOF",
+            'cat() { "$SHELL"; }; cat <<\'EOF\'\ngit push --force\nEOF',   # cat redefined as a shell
+            "function cat { $SHELL; }; cat <<'EOF'\ngit push --force\nEOF",
+            "hash -p /bin/sh cat; cat <<'EOF'\ngit push --force\nEOF",
+            "PATH=.:$PATH cat <<'EOF'\ngit push --force\nEOF",
+            "$RUNNER <<'EOF'\ngit push --force\nEOF",
         ):
             with self.subTest(command=command):
                 self.assertIsNotNone(denied(command))
